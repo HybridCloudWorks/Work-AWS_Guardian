@@ -93,7 +93,10 @@ jobs:
       - uses: terraform-linters/setup-tflint@v6
         with:
           tflint_version: v0.59.1
+      # Authenticated so the plugin download is not rate-limited (unauthenticated GitHub API calls are capped per runner IP).
       - run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: tflint
 
   python:

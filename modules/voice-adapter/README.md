@@ -26,7 +26,7 @@ Enable `enable_voice = true` only after all gate-0.3 items are verified:
 ## Resources
 
 Created when `enable_voice = true`:
-- `aws_lambda_function.voice_adapter` — Python 3.14 Nova Sonic adapter (read-only).
+- `aws_lambda_function.voice_adapter` — Python 3.15 Nova Sonic adapter (read-only).
 - `aws_iam_role.voice_adapter` + inline policy — read-only DynamoDB + log writes; explicit deny on all mutation surfaces.
 
 ## Inputs
