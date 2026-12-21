@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import unittest
 
@@ -346,9 +347,18 @@ class DecisionEvidenceTests(unittest.TestCase):
         ev = self._make(validation_errors=["err-1"])
         self.assertEqual(ev.validation_errors, ("err-1",))
 
-    def test_principal_attributes_stored_as_dict(self) -> None:
-        ev = self._make(principal_attributes={"group": "ops"})
-        self.assertIsInstance(ev.principal_attributes, dict)
+    def test_principal_attributes_stored_as_immutable_mapping(self) -> None:
+        # Phase 7 made evidence contracts immutable (frozen mapping); the old
+        # expectation of a mutable ``dict`` encoded the removed mutable behavior.
+        source = {"group": "ops"}
+        ev = self._make(principal_attributes=source)
+        self.assertIsInstance(ev.principal_attributes, Mapping)
+        self.assertNotIsInstance(ev.principal_attributes, dict)
+        self.assertEqual(dict(ev.principal_attributes), {"group": "ops"})
+        with self.assertRaises(TypeError):
+            ev.principal_attributes["group"] = "admin"  # type: ignore[index]
+        source["group"] = "admin"  # caller mutation must not leak in
+        self.assertEqual(ev.principal_attributes["group"], "ops")
 
     def test_naive_created_at_rejected(self) -> None:
         with self.assertRaises(ValueError):

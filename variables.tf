@@ -36,6 +36,11 @@ variable "environment" {
     condition     = can(regex("^[A-Za-z0-9_-]{2,20}$", var.environment))
     error_message = "environment must be 2-20 alphanumeric/underscore/hyphen characters."
   }
+
+  validation {
+    condition     = lower(var.environment) != "prod"
+    error_message = "environment must not be prod (case-insensitive). CCG is a sandbox POC: resources tagged Environment=prod are denied by the Cedar boundary and the deploy role cannot manage them, so a prod deployment would strand its own resources. Use sandbox, dev or staging."
+  }
 }
 
 variable "audit_expiration_days" {

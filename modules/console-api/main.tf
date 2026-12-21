@@ -14,9 +14,11 @@ locals {
 #   - The console may send a request but cannot decide that a request is
 #     authorized; server-side validation always applies (CCG-REQ-028).
 #
-# GATING: Cognito user pool is always created (no runtime cost, required for
-# user provisioning review). API Gateway and Lambda are gated behind
-# `enable_console` (default false).
+# GATING: the Cognito user pool, its client, API Gateway and Lambda are all
+# gated behind `enable_console` (default false), so a default apply creates no
+# authentication surface. The pool has deletion protection ACTIVE: before
+# flipping enable_console back to false (which plans a pool destroy), apply
+# deletion_protection = "INACTIVE" first (teardown runbook, design §7).
 #
 # PREREQUISITES (gate-0.2 before enabling):
 #   - Console acceptance scenarios ACC-01 through ACC-11 must be demonstrable.
@@ -26,16 +28,26 @@ locals {
 # COST: Cognito, HTTP API Gateway, and Lambda are all pay-per-use and well
 # within the $150/month POC budget. No always-on compute is provisioned.
 
-# --- Cognito user pool (always created) --------------------------------------
-# The user pool is created unconditionally so it can be reviewed before the API
-# is enabled. No users are provisioned by Terraform; the POC admin is seeded
-# manually through the AWS console or CLI.
+# --- Cognito user pool (gated on enable_console) ------------------------------
+# No users are provisioned by Terraform; the POC admin is created by an
+# administrator through the AWS console or CLI (self sign-up is disabled).
 resource "aws_cognito_user_pool" "poc" {
+  count = var.enable_console ? 1 : 0
+
   name = "${var.name_prefix}-poc-admins"
 
-  # MFA is not enforced for this sandbox demo; the POC admin is a named
-  # individual using a personal email address.
-  mfa_configuration = "OFF"
+  # Only administrators may create users; the hosted UI cannot be used to
+  # self-register an account (issue #80).
+  admin_create_user_config {
+    allow_admin_create_user_only = true
+  }
+
+  # TOTP MFA is required for every user (software token only; no SMS).
+  mfa_configuration = "ON"
+
+  software_token_mfa_configuration {
+    enabled = true
+  }
 
   # Password policy: minimum requirements only. The POC admin sets their own
   # password; a policy refresh cadence is not enforced.
@@ -58,8 +70,10 @@ resource "aws_cognito_user_pool" "poc" {
 }
 
 resource "aws_cognito_user_pool_client" "console" {
+  count = var.enable_console ? 1 : 0
+
   name         = "${var.name_prefix}-console-client"
-  user_pool_id = aws_cognito_user_pool.poc.id
+  user_pool_id = aws_cognito_user_pool.poc[0].id
 
   # No client secret — the Next.js console is a confidential server-side app
   # but this is a public client for the POC. Revisit for production.
@@ -105,7 +119,7 @@ resource "aws_lambda_function" "api" {
       FINDINGS_TABLE_NAME = var.findings_table_name
       AUDIT_BUCKET_NAME   = var.audit_bucket_name
       LOG_GROUP_NAME      = var.log_group_name
-      USER_POOL_ID        = aws_cognito_user_pool.poc.id
+      USER_POOL_ID        = aws_cognito_user_pool.poc[0].id
     }
   }
 
@@ -128,6 +142,22 @@ resource "aws_apigatewayv2_api" "console" {
   description   = "CCG POC authenticated console API."
 }
 
+# GROUP ENFORCEMENT (issue #80): an HTTP API JWT authorizer validates issuer,
+# audience, signature and expiry only. It cannot require a cognito:groups
+# membership (groups are a list claim, not an OAuth scope), and per-route
+# authorization_scopes would need a Cognito resource server and custom scopes
+# that are not provisioned here. Group-based authorization (CCGViewer,
+# CCGRemediator, CCGAdmin) is therefore enforced in the API handler
+# (src ccg.api_handler / Cognito seam) on every request. The authorizer remains
+# the authentication gate; it never decides authorization.
+# GROUP ENFORCEMENT (issue #80): an HTTP API JWT authorizer validates issuer,
+# audience, signature and expiry only. It cannot require a cognito:groups
+# membership (groups are a list claim, not an OAuth scope), and per-route
+# authorization_scopes would need a Cognito resource server and custom scopes
+# that are not provisioned here. Group-based authorization (CCGViewer,
+# CCGRemediator, CCGAdmin) is therefore enforced in the API handler on every
+# request. The authorizer is the authentication gate only; it never decides
+# authorization.
 resource "aws_apigatewayv2_authorizer" "cognito" {
   count  = var.enable_console ? 1 : 0
   api_id = aws_apigatewayv2_api.console[0].id
@@ -138,8 +168,8 @@ resource "aws_apigatewayv2_authorizer" "cognito" {
   identity_sources = ["$request.header.Authorization"]
 
   jwt_configuration {
-    audience = [aws_cognito_user_pool_client.console.id]
-    issuer   = "https://cognito-idp.${var.region}.amazonaws.com/${aws_cognito_user_pool.poc.id}"
+    audience = [aws_cognito_user_pool_client.console[0].id]
+    issuer   = "https://cognito-idp.${var.region}.amazonaws.com/${aws_cognito_user_pool.poc[0].id}"
   }
 }
 

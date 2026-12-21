@@ -29,7 +29,12 @@
 //   - Principal type: AgentCore::IamEntity
 //   - principal.id contains the caller's IAM ARN:
 //     "arn:aws:sts::<account>:assumed-role/<role-name>"
-//   - Use principal.id like "..." for account/role matching.
+//   - Use principal.id like "..." for account/role matching. The pattern MUST be
+//     anchored with a `/` before the trailing `*`
+//     (".../assumed-role/<REMEDIATOR_ROLE_NAME>/*"). Without the `/`, a role whose
+//     name merely starts with the same text (e.g. "<name>-admin") would match.
+//     STS assumed-role ARNs always have the form assumed-role/<role>/<session>.
+//     (task 8.5, issue #79; enforced by scripts/validate_policy_baseline.py)
 //   - Replace <ACCOUNT_ID> and <REMEDIATOR_ROLE_NAME> with actual values before deploy.
 //
 // SAFETY ATTRIBUTES (from AGENTCORE_CAPABILITY_RECORD.md §2):
@@ -57,7 +62,7 @@ permit(
   action == AgentCore::Action::"RemediationTarget___security_group_correction",
   resource == AgentCore::Gateway::"<GATEWAY_ARN>"
 ) when {
-  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>*"
+  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>/*"
 };
 
 // --- Permit: S3 encryption enablement ---
@@ -71,7 +76,7 @@ permit(
   action == AgentCore::Action::"RemediationTarget___s3_encryption_enablement",
   resource == AgentCore::Gateway::"<GATEWAY_ARN>"
 ) when {
-  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>*"
+  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>/*"
 };
 
 // --- Permit: compliant tagging ---
@@ -83,7 +88,7 @@ permit(
   action == AgentCore::Action::"RemediationTarget___compliant_tagging",
   resource == AgentCore::Gateway::"<GATEWAY_ARN>"
 ) when {
-  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>*"
+  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>/*"
 };
 
 // --- Permit: access-key rotation ---
@@ -96,5 +101,5 @@ permit(
   action == AgentCore::Action::"RemediationTarget___access_key_rotation",
   resource == AgentCore::Gateway::"<GATEWAY_ARN>"
 ) when {
-  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>*"
+  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>/*"
 };

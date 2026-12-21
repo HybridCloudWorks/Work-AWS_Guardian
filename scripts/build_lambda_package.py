@@ -30,9 +30,20 @@ FIXED_TS = (1980, 1, 1, 0, 0, 0)  # zip epoch floor → deterministic
 
 
 def _sources() -> list[pathlib.Path]:
+    # Symlinks are skipped (a link could pull in a file from outside src/ccg);
+    # a symlinked directory is excluded when any parent under PKG is a link.
+    def _is_linked(p: pathlib.Path) -> bool:
+        rel = p.relative_to(PKG)
+        return any(
+            (PKG.joinpath(*rel.parts[:i])).is_symlink()
+            for i in range(1, len(rel.parts) + 1)
+        )
+
     return sorted(
         p for p in PKG.rglob("*.py")
-        if "__pycache__" not in p.parts and p.name not in EXCLUDE
+        if "__pycache__" not in p.parts
+        and p.name not in EXCLUDE
+        and not _is_linked(p)
     )
 
 

@@ -11,52 +11,31 @@ from collections.abc import Iterable
 
 from .authz import decide
 from .contracts import (
-    AuditEvent,
     DecisionEvidence,
-    Finding,
     InvocationResult,
     PolicyDecision,
     RemediationRequest,
-    TargetRef,
 )
 from .gateway_core import GatewayInvocationSkeleton, ToolHandler
+
+# Re-exported for existing test imports; defined in the packaged ccg.inmemory.
+from .inmemory import InMemoryFindingRepository, RecordingAuditSink
 from .observability import MetricSink
 from .ports import (
     AuditSink,
     DecisionEvidenceRepository,
     DiscoverySource,
-    FindingRepository,
     GatewayInvocationPort,
 )
 
-
-class RecordingAuditSink(AuditSink):
-    def __init__(self) -> None:
-        self.events: list[AuditEvent] = []
-
-    def record(self, event: AuditEvent) -> None:
-        self.events.append(event)
-
-
-class InMemoryFindingRepository(FindingRepository):
-    def __init__(self) -> None:
-        self.findings: dict[str, Finding] = {}
-
-    def get(self, finding_id: str) -> Finding | None:
-        return self.findings.get(finding_id)
-
-    def upsert(self, finding: Finding) -> None:
-        self.findings[finding.finding_id] = finding
-
-    def resolve_finding(self, finding_id: str) -> Finding | None:
-        return self.findings.get(finding_id)
-
-    def resolve_target(self, finding_id: str) -> TargetRef | None:
-        finding = self.resolve_finding(finding_id)
-        return finding.target if finding is not None else None
-
-    def list_findings(self) -> list[Finding]:
-        return list(self.findings.values())
+__all__ = [
+    "FailingDiscoverySource",
+    "InMemoryCedarGateway",
+    "InMemoryDecisionEvidenceRepository",
+    "InMemoryFindingRepository",
+    "RecordingAuditSink",
+    "StaticDiscoverySource",
+]
 
 
 class InMemoryDecisionEvidenceRepository(DecisionEvidenceRepository):

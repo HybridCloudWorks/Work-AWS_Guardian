@@ -374,6 +374,62 @@ class EmulatorSpecificTests(unittest.TestCase):
         self.assertEqual(counter["n"], 0)
 
 
+class _StubTransport:
+    """Returns a fixed GatewayResponse; used to probe client fail-closed rules."""
+
+    def __init__(self, **overrides: object) -> None:
+        from ccg.gateway import GatewayResponse
+
+        fields: dict[str, object] = {
+            "decision": Decision.ALLOW,
+            "determining_policy_ids": ("permit-s3_encryption_enablement",),
+            "policy_set_version": "v1",
+            "enforcement_mode": GatewayEnforcementMode.ENFORCE,
+            "gateway_request_id": "gw-1",
+            "reason": "stub",
+            "action_id": to_cedar_action_id("s3_encryption_enablement"),
+        }
+        fields.update(overrides)
+        self._response = GatewayResponse(**fields)  # type: ignore[arg-type]
+
+    def authorize(self, request: RemediationRequest):
+        return self._response
+
+
+class AmbiguousAllowRefusalTests(unittest.TestCase):
+    """CCG-REQ-008/010/011/020: the client refuses untrustworthy ALLOWs."""
+
+    def _assert_refused(self, **overrides: object) -> None:
+        client = AgentCoreGatewayClient(_StubTransport(**overrides), RecordingAuditSink())
+        counter = {"n": 0}
+        client.register("s3_encryption_enablement", _make_counting_tool(counter))
+        with self.assertRaises(AmbiguousDecisionError):
+            client.invoke(_request())
+        self.assertEqual(counter["n"], 0)
+
+    def test_valid_stub_allow_is_executed(self) -> None:
+        client = AgentCoreGatewayClient(_StubTransport(), RecordingAuditSink())
+        counter = {"n": 0}
+        client.register("s3_encryption_enablement", _make_counting_tool(counter))
+        result = client.invoke(_request())
+        self.assertEqual(result.decision.decision, Decision.ALLOW)
+        self.assertEqual(counter["n"], 1)
+
+    def test_allow_under_log_only_refused(self) -> None:
+        self._assert_refused(enforcement_mode=GatewayEnforcementMode.LOG_ONLY)
+
+    def test_allow_for_different_action_refused(self) -> None:
+        self._assert_refused(action_id=to_cedar_action_id("security_group_correction"))
+
+    def test_allow_with_forbid_policy_id_refused(self) -> None:
+        from ccg.authz import FORBID_RULES
+
+        forbid_id = FORBID_RULES[0].policy_id
+        self._assert_refused(
+            determining_policy_ids=("permit-s3_encryption_enablement", forbid_id)
+        )
+
+
 class SkeletonFailClosedTests(unittest.TestCase):
     """The shared skeleton fails closed on an ALLOW with no determining policy."""
 

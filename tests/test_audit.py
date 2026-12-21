@@ -106,6 +106,66 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(kept, "finding s3-encryption-missing remains visible")
 
 
+class ValueLevelRedactionTests(unittest.TestCase):
+    def test_free_text_assignments_are_fully_redacted(self) -> None:
+        for text, secret in (
+            ("Authorization: Bearer opaque123", "opaque123"),
+            ("password is hunter2", "hunter2"),
+            ("token=abc999", "abc999"),
+        ):
+            with self.subTest(text=text):
+                out = redact_text(f"call failed: {text} end")
+                self.assertNotIn(secret, out)
+                self.assertNotIn("Bearer", out)
+                self.assertIn("[REDACTED]", out)
+
+    def test_ordinary_operational_strings_are_not_over_redacted(self) -> None:
+        for text in ("permit set is inactive", "tool execution failed", "s3-encryption-missing"):
+            self.assertEqual(redact_text(text), text)
+            self.assertEqual(redact_details({"msg": text})["msg"], text)
+
+    def test_new_sensitive_keys_are_redacted(self) -> None:
+        details = {
+            "x-api-key": "k1",
+            "passwd": "p",
+            "db_pwd": "p",
+            "Bearer": "b",
+            "request_signature": "s",
+            "session_id": "sid",
+            "connection_string": "Server=x;Password=y",
+            "tool": "keep",
+        }
+        redacted = redact_details(details)
+        for key in details:
+            expected = "keep" if key == "tool" else "[REDACTED]"
+            self.assertEqual(redacted[key], expected, key)
+
+    def test_string_values_are_value_redacted_including_nested(self) -> None:
+        details = {
+            "error": "upstream said password is hunter2",
+            "items": [
+                {"note": "Authorization: Bearer opaque123", "token": "t"},
+                "plain",
+                ["token=zzz111"],
+            ],
+            "deep": {"msgs": [{"m": "secret: s3cr3t"}]},
+        }
+        redacted = redact_details(details)
+        rendered = json.dumps(redacted)
+        for leaked in ("hunter2", "opaque123", "zzz111", "s3cr3t"):
+            self.assertNotIn(leaked, rendered)
+        self.assertEqual(redacted["items"][0]["token"], "[REDACTED]")
+        self.assertEqual(redacted["items"][1], "plain")
+
+    def test_jsonline_sink_redacts_string_values(self) -> None:
+        stream = io.StringIO()
+        JsonLineAuditSink(stream).record(
+            event(details={"error": "Authorization: Bearer opaque123", "tool": "tagging"})
+        )
+        self.assertNotIn("opaque123", stream.getvalue())
+        self.assertEqual(json.loads(stream.getvalue())["details"]["tool"], "tagging")
+
+
 class RequiredFieldsAndDeterminismTests(unittest.TestCase):
     def test_required_correlation_and_timestamp_fields_present(self) -> None:
         stream = io.StringIO()

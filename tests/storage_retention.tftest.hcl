@@ -44,8 +44,8 @@ run "audit_storage_controls" {
   }
 
   assert {
-    condition     = aws_s3_bucket_lifecycle_configuration.audit.rule[0].noncurrent_version_expiration[0].noncurrent_days == 30
-    error_message = "S2: noncurrent version expiration must be 30 days."
+    condition     = aws_s3_bucket_lifecycle_configuration.audit.rule[0].noncurrent_version_expiration[0].noncurrent_days == 1
+    error_message = "S2: noncurrent version expiration must be 1 day (total retention ~30 days)."
   }
 
   assert {

@@ -17,6 +17,22 @@ name: ci
 # Tool versions are pinned (no floating `latest`). Workflow permissions are
 # least privilege (read-only). Secret scanning runs on every push/PR.
 # -----------------------------------------------------------------------------
+#
+# -----------------------------------------------------------------------------
+# PINS STILL PENDING NETWORK VERIFICATION (CCG task 8.8)
+# These need lookups against upstream registries and are NOT done here, so no
+# commit SHA or tool version has been invented:
+#   1. Pin every third-party action to a full commit SHA (issue #88): actions/*,
+#      hashicorp/setup-terraform, terraform-linters/setup-tflint,
+#      trufflesecurity/trufflehog, and github/codeql-action in codeql.yml.
+#   2. Install a pinned Cedar CLI with a verified checksum and remove
+#      CEDAR_SOFT_SKIP from the Cedar step (issue #79).
+#   3. Add actionlint and zizmor workflow linting at pinned versions (#88).
+#   4. Add cfn-lint at a pinned, verified version for deploy/bootstrap-role.yaml
+#      (issue #78).
+#   5. Make the console `npm audit` step blocking after the first triaged
+#      baseline (issue #90).
+# -----------------------------------------------------------------------------
 
 on:
   pull_request:
@@ -25,11 +41,20 @@ on:
 permissions:
   contents: read
 
+# One run per workflow and ref. Superseded pull request runs are cancelled;
+# pushes are never cancelled so every commit on a branch keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   terraform:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Pinned to a real, released Terraform patch version within the
       # versions.tf constraint `>= 1.8.0, < 2.0.0`. 1.16.5 matches the runtime
@@ -73,8 +98,11 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           # Latest stable line only (ADR-0008 / CCG-REQ-045): no earlier 3.x
@@ -88,9 +116,21 @@ jobs:
       # docs/adr and docs/review records are exempt (they record superseded
       # baselines on purpose).
       - name: Assert Python 3.15 latest-only runtime baseline
+        # Fails closed: every scanned path must exist (a renamed or deleted
+        # file must not silently shrink the scan), then any match fails.
         run: |
-          ! grep -RnE '3\.1[0-4][^0-9]|py31[0-4]|python3\.1[0-4]' \
-            pyproject.toml ruff.toml .github/workflows/ci.yml main.tf variables.tf modules/
+          set -euo pipefail
+          paths=(pyproject.toml ruff.toml .github/workflows/ci.yml main.tf variables.tf modules/)
+          for p in "${paths[@]}"; do
+            if [ ! -e "$p" ]; then
+              echo "baseline guard: scanned path missing: $p" >&2
+              exit 1
+            fi
+          done
+          if grep -RnE '3\.1[0-4][^0-9]|py31[0-4]|python3\.1[0-4]' "${paths[@]}"; then
+            echo "baseline guard: earlier 3.x floor found" >&2
+            exit 1
+          fi
       - run: ruff check src tests
       # Offline test matrix only. The real-AWS sandbox e2e is gated behind
       # CCG_SANDBOX_E2E, which is intentionally NOT set here (skipped by default).
@@ -124,17 +164,25 @@ jobs:
 
   console:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: console
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "24.11.1"
           cache: npm
           cache-dependency-path: console/package-lock.json
       - run: npm ci --ignore-scripts
+      # Report-only: high/critical advisories in production dependencies are
+      # printed but do not fail the job. Becomes blocking (drop `|| true`)
+      # after the first triaged baseline (issue #90).
+      - name: npm audit (report-only, high and above)
+        run: npm audit --omit=dev --audit-level=high || true
       - run: npm run lint
       - run: npm run typecheck
       # Console unit tests added in task 5.2 (Vitest, `vitest run` via the
@@ -145,10 +193,12 @@ jobs:
 
   secret-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: trufflesecurity/trufflehog@v3.100.1
         with:
           extra_args: --results=verified,unknown

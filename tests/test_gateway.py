@@ -146,7 +146,9 @@ class GatewayBoundaryTests(unittest.TestCase):
         self.assertEqual(failed.tool_result.outcome, ToolOutcome.FAILED)
         self.assertEqual(retry.tool_result.outcome, ToolOutcome.APPLIED)
         self.assertTrue(replay.tool_result.idempotency_replayed)
-        self.assertEqual(self.calls, 3)  # failed + retry executed; replay did not
+        # failed + retry executed; the replay is served from cache and never
+        # executes the tool (the third scripted outcome stays unused).
+        self.assertEqual(self.calls, 2)
 
     def test_unknown_tool_is_denied(self) -> None:
         self.gateway.activate_permits("v1")

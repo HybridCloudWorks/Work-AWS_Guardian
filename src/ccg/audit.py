@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 import re
 from typing import TextIO, cast
@@ -20,6 +21,13 @@ _SENSITIVE_KEY_PARTS = (
     "cookie",
     "audio",
     "transcript",
+    "apikey",
+    "passwd",
+    "pwd",
+    "bearer",
+    "signature",
+    "sessionid",
+    "connectionstring",
 )
 
 # Note (M7): "accesskey" is deliberately absent from the parts above. An
@@ -33,18 +41,36 @@ def _redact(value: JsonValue, key: str | None = None) -> JsonValue:
         normalized_key = "".join(character for character in key.casefold() if character.isalnum())
         if any(part in normalized_key for part in _SENSITIVE_KEY_PARTS):
             return "[REDACTED]"
-    if isinstance(value, dict):
+        # M7 + 8.4: a value stored under an ``AccessKeyId`` key is a non-secret
+        # identifier, so the value-level AKIA pattern must not mask it either.
+        # The same pattern still masks key IDs that appear in free text.
+        if normalized_key == "accesskeyid" and type(value) is str:
+            return value
+    # Contract details are frozen (mappingproxy / tuple), so match the abstract
+    # types; otherwise secrets nested in frozen containers would escape.
+    if isinstance(value, Mapping):
         return {item_key: _redact(item, item_key) for item_key, item in value.items()}
     # List elements recurse with the parent key as context, so a list of scalars
     # under a sensitive key redacts element-wise and dicts inside lists still
     # apply their own key rules (M7).
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_redact(item, key) for item in value]
+    # Value-level pass: secret-shaped substrings inside otherwise innocuous
+    # string values (including strings nested in lists/dicts) are masked too, so
+    # every sink that calls ``redact_details`` benefits (CCG-REQ-028/035).
+    # Exact ``str`` only: str-valued enums (e.g. enforcement modes) keep identity.
+    if type(value) is str:
+        return redact_text(value)
     return value
 
 
 def redact_details(details: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    """Redact sensitive keys in an audit event's details. Public for reuse."""
+    """Redact sensitive keys and secret-shaped string values in event details.
+
+    Key-based redaction masks whole values under sensitive keys; value-level
+    redaction (:func:`redact_text`) then masks secret-shaped substrings in every
+    remaining string. Public for reuse.
+    """
     return cast(dict[str, JsonValue], _redact(details))
 
 
@@ -57,10 +83,13 @@ _SECRET_TEXT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|ABIA|ACCA)[A-Z0-9]{16}\b"),
     # AWS secret access keys: 40-char base64-ish run.
     re.compile(r"\b[A-Za-z0-9/+]{40}\b"),
-    # Bearer / generic token assignments: token=..., secret: ..., bearer ...
+    # Bearer / generic credential assignments: token=..., secret: ..., bearer x,
+    # "password is hunter2", "Authorization: Bearer opaque123". The joiner is
+    # ``:``/``=``, the word "is", or whitespace; an optional ``Bearer`` scheme
+    # word after the joiner is consumed so the token value itself is masked.
     re.compile(
-        r"(?i)\b(?:bearer|token|secret|password|api[_-]?key|authorization)\b"
-        r"\s*[:=]?\s*\S+"
+        r"(?i)\b(?:authorization|bearer|token|secret|password|passwd|pwd|api[_-]?key)\b"
+        r"(?:\s*[:=]\s*|\s+is\s+|\s+)(?:bearer\s+)?\S+"
     ),
     # PEM private-key blocks (header through matching END footer).
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),

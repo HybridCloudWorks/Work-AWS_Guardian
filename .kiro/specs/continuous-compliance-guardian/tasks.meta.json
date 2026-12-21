@@ -386,6 +386,164 @@
         "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
         "timestamp": 1797887288941
       }
+    ],
+    "7.8 Complete the live capability capture (gate 0.2 remainder)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339181
+      }
+    ],
+    "7.9 Validate activation-to-enforcement propagation on the real transport (P0.3 live remainder)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339256
+      }
+    ],
+    "8.1 Gateway client fails closed on non-ENFORCE ALLOW and action mismatch (issue #81)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339307
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889349827
+      }
+    ],
+    "8.2 Tool input hardening: CIDR parsing and typed malformed-event errors (issue #82, #85)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339355
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889626432
+      }
+    ],
+    "8.3 Lambda package and artifact hygiene (issue #83)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339414
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889357039
+      }
+    ],
+    "8.4 Redaction and HTTP boundary hardening (issue #85)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339463
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889365115
+      }
+    ],
+    "8.5 Cedar policy hardening (issue #79)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339621
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889984570
+      }
+    ],
+    "8.6 Governance and customer-clone documentation (issues #88, #87)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339662
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889374404
+      }
+    ],
+    "8.7 Security assessment, scan program, and penetration-test planning package (issues #90, #91)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339710
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889663331
+      }
+    ],
+    "8.8 CI hardening that needs no network lookups (issues #88, #79, #89)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339771
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889648990
+      }
+    ],
+    "8.9 Console hardening (issue #89)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339822
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889382882
+      }
+    ],
+    "8.10 Terraform hardening (issues #78, #80, #86, #87)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339869
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889674670
+      }
+    ],
+    "8.11 Bootstrap role and distribution documentation hardening (issues #78, #87)": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889339936
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797889641188
+      }
+    ],
+    "8.12 Integration verification on Python 3.15 and cross-task reconciliation": [
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797890126889
+      },
+      {
+        "executionId": "f9414bc6-a900-4565-bbb7-f168d9f6570d",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797890141092
+      }
     ]
   }
 }

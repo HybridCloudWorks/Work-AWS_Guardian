@@ -1,34 +1,70 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Continuous Compliance Guardian (CCG) - bootstrap deployment role.
-  Creates ONE scoped IAM role that a Terraform runner (local, CI, or HCP)
-  assumes to deploy CCG into THIS account. No admin, no static keys, no inline
-  pasted policy. Launch this stack once per account; then point your Terraform
-  provider at the role via `assume_role`. See DISTRIBUTION.md.
+  Creates ONE IAM role that a Terraform runner (local, CI, or HCP) assumes to
+  deploy CCG into THIS account. The role is constrained by a customer-supplied
+  permissions boundary and cannot modify itself or the boundary. The action
+  list is a DRAFT: it must be finalized from a sandbox apply/destroy (issue
+  #78). Requires --capabilities CAPABILITY_NAMED_IAM. See DISTRIBUTION.md.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Trust }
+        Parameters: [TrustedPrincipalArn, ExternalId]
+      - Label: { default: Scope }
+        Parameters: [NamePrefix, Region, PermissionsBoundaryArn, DeployRoleName]
 
 # ---------------------------------------------------------------------------
-# PLACEHOLDERS: every value below is a parameter. Nothing is hardcoded.
+# No parameter has a secret or placeholder default. Nothing is hardcoded.
 # ---------------------------------------------------------------------------
 Parameters:
   NamePrefix:
     Type: String
     Default: ccg
     AllowedPattern: "^[a-z0-9-]{3,24}$"
+    ConstraintDescription: 3-24 lowercase letters, digits, or hyphens.
     Description: Must match the Terraform var.name_prefix. Scopes resource ARNs.
+  Region:
+    Type: String
+    Default: us-east-1
+    AllowedPattern: "^[a-z]{2}(-[a-z]+)+-[0-9]$"
+    ConstraintDescription: Must be a region code such as us-east-1.
+    Description: Must match the Terraform var.aws_region. Used in regional resource ARNs.
   TrustedPrincipalArn:
     Type: String
-    Default: "arn:aws:iam::000000000000:root"  # PLACEHOLDER - your Terraform runner/role/user ARN
+    # Accepts only an IAM ROLE ARN. Rejects "*", account roots (":root"), and IAM users.
+    AllowedPattern: "^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$"
+    ConstraintDescription: Must be an IAM role ARN (arn:aws:iam::<account-id>:role/<name>). Wildcards and ':root' are rejected.
     Description: >-
-      ARN allowed to assume the deploy role (your CI role, SSO permission-set
-      role, or HCP OIDC run role). Replace the placeholder account id.
+      IAM role ARN allowed to assume the deploy role (your CI role, SSO
+      permission-set role, or HCP run role). No default.
   ExternalId:
     Type: String
-    Default: "REPLACE_WITH_RANDOM_EXTERNAL_ID"  # PLACEHOLDER - confused-deputy guard
     NoEcho: true
-    Description: Shared secret required on AssumeRole (sts:ExternalId).
+    MinLength: 16
+    MaxLength: 128
+    AllowedPattern: "^[A-Za-z0-9+=,.@:/_-]{16,128}$"
+    ConstraintDescription: 16-128 characters from A-Z a-z 0-9 + = , . @ : / _ -
+    Description: >-
+      Random value (16+ chars) required on AssumeRole (sts:ExternalId). No
+      default. It is a confused-deputy guard, not a secret store: it is visible
+      in the role's trust policy to anyone who can read the role.
+  PermissionsBoundaryArn:
+    Type: String
+    AllowedPattern: "^arn:aws(-[a-z]+)*:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$"
+    ConstraintDescription: Must be an IAM managed policy ARN.
+    Description: >-
+      Customer-managed IAM policy used as the permissions boundary for every
+      role CCG creates. Create it before this stack, owned by an administrator
+      (not by this deploy role). It must NOT allow iam:*, organizations:*,
+      account:*, sts:AssumeRole on other accounts, or wildcard data access, and
+      should allow only the runtime actions the CCG execution roles need. The
+      deploy role can create roles ONLY with this boundary and cannot change it.
   DeployRoleName:
     Type: String
     Default: ccg-deploy
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{3,64}$"
     Description: Name of the created deployment role.
 
 Resources:
@@ -36,7 +72,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Ref DeployRoleName
-      Description: Scoped role that deploys Continuous Compliance Guardian via Terraform.
+      Description: Boundary-constrained role that deploys Continuous Compliance Guardian via Terraform.
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -53,7 +89,7 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              # --- Serverless + storage resources, scoped by name prefix -----
+              # --- Serverless + storage resources, scoped by prefix and region
               - Sid: LambdaManage
                 Effect: Allow
                 Action:
@@ -62,10 +98,15 @@ Resources:
                   - lambda:UpdateFunctionConfiguration
                   - lambda:DeleteFunction
                   - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetPolicy
+                  - lambda:ListVersionsByFunction
                   - lambda:AddPermission
                   - lambda:RemovePermission
                   - lambda:TagResource
-                Resource: !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:${NamePrefix}-*"
+                  - lambda:ListTags
+                Resource: !Sub "arn:aws:lambda:${Region}:${AWS::AccountId}:function:${NamePrefix}-*"
               - Sid: DynamoManage
                 Effect: Allow
                 Action:
@@ -73,16 +114,19 @@ Resources:
                   - dynamodb:DeleteTable
                   - dynamodb:DescribeTable
                   - dynamodb:DescribeContinuousBackups
+                  - dynamodb:DescribeTimeToLive
                   - dynamodb:UpdateContinuousBackups
                   - dynamodb:TagResource
+                  - dynamodb:ListTagsOfResource
                   - dynamodb:UpdateTable
-                Resource: !Sub "arn:aws:dynamodb:*:${AWS::AccountId}:table/${NamePrefix}-*"
+                Resource: !Sub "arn:aws:dynamodb:${Region}:${AWS::AccountId}:table/${NamePrefix}-*"
               - Sid: S3Manage
                 Effect: Allow
                 Action:
                   - s3:CreateBucket
                   - s3:DeleteBucket
                   - s3:PutBucketPolicy
+                  - s3:DeleteBucketPolicy
                   - s3:PutBucketTagging
                   - s3:PutBucketVersioning
                   - s3:PutBucketPublicAccessBlock
@@ -91,7 +135,16 @@ Resources:
                   - s3:PutLifecycleConfiguration
                   - s3:PutBucketLogging
                   - s3:GetBucketPolicy
+                  - s3:GetBucketTagging
+                  - s3:GetBucketVersioning
+                  - s3:GetBucketPublicAccessBlock
+                  - s3:GetBucketOwnershipControls
                   - s3:GetEncryptionConfiguration
+                  - s3:GetLifecycleConfiguration
+                  - s3:GetBucketLogging
+                  - s3:GetBucketAcl
+                  - s3:ListBucket
+                # S3 bucket ARNs carry no region; the bucket region follows the provider region.
                 Resource: !Sub "arn:aws:s3:::${NamePrefix}-*"
               - Sid: LogsManage
                 Effect: Allow
@@ -100,8 +153,15 @@ Resources:
                   - logs:DeleteLogGroup
                   - logs:PutRetentionPolicy
                   - logs:TagResource
-                  - logs:DescribeLogGroups
-                Resource: !Sub "arn:aws:logs:*:${AWS::AccountId}:log-group:/ccg/*"
+                  - logs:ListTagsForResource
+                Resource:
+                  - !Sub "arn:aws:logs:${Region}:${AWS::AccountId}:log-group:/ccg/*"
+                  - !Sub "arn:aws:logs:${Region}:${AWS::AccountId}:log-group:/ccg/*:*"
+              - Sid: LogsDescribe
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                # DescribeLogGroups does not support resource-level scoping beyond the region.
+                Resource: !Sub "arn:aws:logs:${Region}:${AWS::AccountId}:log-group:*"
               - Sid: EventsManage
                 Effect: Allow
                 Action:
@@ -110,9 +170,18 @@ Resources:
                   - events:PutTargets
                   - events:RemoveTargets
                   - events:DescribeRule
+                  - events:ListTargetsByRule
+                  - events:ListTagsForResource
                   - events:TagResource
-                Resource: !Sub "arn:aws:events:*:${AWS::AccountId}:rule/${NamePrefix}-*"
+                Resource: !Sub "arn:aws:events:${Region}:${AWS::AccountId}:rule/${NamePrefix}-*"
               # --- Console control plane (created only when enabled) ---------
+              # API Gateway: scoped to the region and to API collections only
+              # (no account settings, domain names, or usage plans). NOT narrowed
+              # by aws:ResourceTag/aws:RequestTag: tag-condition behavior for
+              # API Gateway sub-resources (stages, routes, integrations) has not
+              # been verified, and a wrong condition would break apply. It
+              # therefore covers ALL REST/HTTP APIs in the region. Narrowing is
+              # deferred to a sandbox apply (issue #78).
               - Sid: ApiGatewayManage
                 Effect: Allow
                 Action:
@@ -121,16 +190,44 @@ Resources:
                   - apigateway:DELETE
                   - apigateway:PATCH
                   - apigateway:PUT
-                Resource: "arn:aws:apigateway:*::/*"
-              - Sid: CognitoManage
+                Resource:
+                  - !Sub "arn:aws:apigateway:${Region}::/restapis"
+                  - !Sub "arn:aws:apigateway:${Region}::/restapis/*"
+                  - !Sub "arn:aws:apigateway:${Region}::/apis"
+                  - !Sub "arn:aws:apigateway:${Region}::/apis/*"
+                  - !Sub "arn:aws:apigateway:${Region}::/tags/*"
+              # Cognito: user pool creation has no resource ARN to scope, so it
+              # is gated on a request tag instead (default_tags in main.tf sets
+              # Project=comp_guardian). The tag-based gating is UNVERIFIED until
+              # a sandbox apply (issue #78); if it blocks apply, the failure is
+              # closed, not open.
+              - Sid: CognitoCreateUserPool
+                Effect: Allow
+                Action: cognito-idp:CreateUserPool
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: comp_guardian
+                  ForAllValues:StringEquals:
+                    aws:TagKeys: [Project, Environment, ManagedBy, CCGDemo]
+              - Sid: CognitoManageExistingPools
                 Effect: Allow
                 Action:
-                  - cognito-idp:CreateUserPool
                   - cognito-idp:DeleteUserPool
-                  - cognito-idp:CreateUserPoolClient
+                  - cognito-idp:UpdateUserPool
                   - cognito-idp:DescribeUserPool
+                  - cognito-idp:GetUserPoolMfaConfig
+                  - cognito-idp:SetUserPoolMfaConfig
+                  - cognito-idp:CreateUserPoolClient
+                  - cognito-idp:UpdateUserPoolClient
+                  - cognito-idp:DeleteUserPoolClient
+                  - cognito-idp:DescribeUserPoolClient
+                  - cognito-idp:ListTagsForResource
                   - cognito-idp:TagResource
-                Resource: "*"  # Cognito CreateUserPool does not support resource-level scoping
+                Resource: !Sub "arn:aws:cognito-idp:${Region}:${AWS::AccountId}:userpool/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Project: comp_guardian
               # --- AgentCore Gateway / Cedar policy engine -------------------
               - Sid: AgentCoreManage
                 Effect: Allow
@@ -148,24 +245,54 @@ Resources:
                   - bedrock-agentcore:UpdatePolicy
                   - bedrock-agentcore:GetPolicy
                 Resource:
-                  - !Sub "arn:aws:bedrock-agentcore:*:${AWS::AccountId}:gateway/${NamePrefix}-*"
-                  - !Sub "arn:aws:bedrock-agentcore:*:${AWS::AccountId}:policy-engine/${NamePrefix}-*"
-                  - !Sub "arn:aws:bedrock-agentcore:*:${AWS::AccountId}:policy/${NamePrefix}-*"
-              # --- IAM: only the CCG execution roles, prefix-scoped ----------
-              - Sid: IamManageCcgRolesOnly
+                  - !Sub "arn:aws:bedrock-agentcore:${Region}:${AWS::AccountId}:gateway/${NamePrefix}-*"
+                  - !Sub "arn:aws:bedrock-agentcore:${Region}:${AWS::AccountId}:policy-engine/${NamePrefix}-*"
+                  - !Sub "arn:aws:bedrock-agentcore:${Region}:${AWS::AccountId}:policy/${NamePrefix}-*"
+              # --- IAM: only prefix-named roles, only with the boundary ------
+              # No iam:AttachRolePolicy/DetachRolePolicy: Terraform here uses
+              # inline aws_iam_role_policy only.
+              - Sid: IamCreateRoleWithBoundary
+                Effect: Allow
+                Action: iam:CreateRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${NamePrefix}-*"
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref PermissionsBoundaryArn
+              - Sid: IamPutInlinePolicyWithBoundary
                 Effect: Allow
                 Action:
-                  - iam:CreateRole
-                  - iam:DeleteRole
-                  - iam:GetRole
-                  - iam:PassRole
                   - iam:PutRolePolicy
                   - iam:DeleteRolePolicy
-                  - iam:GetRolePolicy
-                  - iam:AttachRolePolicy
-                  - iam:DetachRolePolicy
-                  - iam:TagRole
                 Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${NamePrefix}-*"
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref PermissionsBoundaryArn
+              - Sid: IamManageCcgRolesOther
+                Effect: Allow
+                Action:
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListInstanceProfilesForRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${NamePrefix}-*"
+              - Sid: IamPassRoleToCcgServicesOnly
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${NamePrefix}-*"
+                Condition:
+                  StringEquals:
+                    # apigateway.amazonaws.com is intentionally absent: API Gateway
+                    # invokes Lambda through a resource policy (lambda:AddPermission),
+                    # not a passed role. Add services only after a sandbox apply
+                    # proves a module needs them (issue #78).
+                    iam:PassedToService:
+                      - lambda.amazonaws.com
+                      - bedrock-agentcore.amazonaws.com
               # --- Read-only identity/plan helpers ---------------------------
               - Sid: ReadOnlyPlanHelpers
                 Effect: Allow
@@ -173,7 +300,7 @@ Resources:
                   - sts:GetCallerIdentity
                   - bedrock:ListFoundationModels
                 Resource: "*"
-              # --- Hard denies: never prod, never org admin ------------------
+              # --- Hard denies ----------------------------------------------
               - Sid: DenyProductionTargets
                 Effect: Deny
                 Action: "*"
@@ -181,13 +308,73 @@ Resources:
                 Condition:
                   StringEquals:
                     aws:ResourceTag/Environment: prod
+              # Roles/inline policies must carry the boundary; a request with no
+              # boundary key also matches StringNotEquals and is denied.
+              - Sid: DenyRoleWritesWithoutBoundary
+                Effect: Deny
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePolicy
+                Resource: "*"
+                Condition:
+                  StringNotEquals:
+                    iam:PermissionsBoundary: !Ref PermissionsBoundaryArn
+              # The deploy role cannot change itself (its name matches the
+              # ${NamePrefix}-* allow, so this deny is required). Referenced by
+              # name, not GetAtt, to avoid a self-reference cycle.
+              - Sid: DenySelfModification
+                Effect: Deny
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PutRolePermissionsBoundary
+                  - iam:DeleteRolePermissionsBoundary
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:PassRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${DeployRoleName}"
+              # Permissions boundaries may never be added, replaced, or removed
+              # after creation, on any role.
+              - Sid: DenyBoundaryChanges
+                Effect: Deny
+                Action:
+                  - iam:PutRolePermissionsBoundary
+                  - iam:DeleteRolePermissionsBoundary
+                  - iam:PutUserPermissionsBoundary
+                  - iam:DeleteUserPermissionsBoundary
+                Resource: "*"
+              - Sid: DenyBoundaryPolicyEdits
+                Effect: Deny
+                Action:
+                  - iam:CreatePolicyVersion
+                  - iam:DeletePolicy
+                  - iam:DeletePolicyVersion
+                  - iam:SetDefaultPolicyVersion
+                Resource: !Ref PermissionsBoundaryArn
+              - Sid: DenyTrustChangesOutsidePrefix
+                Effect: Deny
+                Action: iam:UpdateAssumeRolePolicy
+                NotResource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${NamePrefix}-*"
               - Sid: DenyPrivilegeEscalation
                 Effect: Deny
                 Action:
                   - iam:CreateUser
                   - iam:CreateAccessKey
+                  - iam:CreateLoginProfile
+                  - iam:UpdateLoginProfile
                   - iam:AttachUserPolicy
                   - iam:PutUserPolicy
+                  - iam:AttachGroupPolicy
+                  - iam:PutGroupPolicy
+                  - iam:CreatePolicy
+                  - iam:CreateInstanceProfile
                   - organizations:*
                   - account:*
                 Resource: "*"
@@ -199,8 +386,8 @@ Resources:
 
 Outputs:
   DeployRoleArn:
-    Description: Set this as the Terraform provider assume_role.role_arn.
+    Description: Role ARN for Terraform to assume (profile role_arn or provider assume_role).
     Value: !GetAtt CCGDeployRole.Arn
   HowToUse:
-    Description: Next step.
-    Value: !Sub "Configure the AWS provider with assume_role { role_arn = \"${CCGDeployRole.Arn}\", external_id = <ExternalId> } then run terraform apply."
+    Description: Next step. The ExternalId is deliberately not echoed here.
+    Value: "Assume this role with the ExternalId you supplied (supply it via a sensitive variable or an AWS profile, never in committed HCL), then run terraform apply. See DISTRIBUTION.md."

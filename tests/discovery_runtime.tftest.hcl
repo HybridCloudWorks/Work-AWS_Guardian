@@ -78,10 +78,10 @@ run "discovery_runtime_enabled" {
     error_message = "DR4: Lambda timeout must default to 300s (bounded)."
   }
 
-  # DR5 — Python 3.14 baseline.
+  # DR5 — Python 3.15 baseline (ADR 0008).
   assert {
-    condition     = aws_lambda_function.discovery[0].runtime == "python3.14"
-    error_message = "DR5: Lambda runtime must be python3.14."
+    condition     = aws_lambda_function.discovery[0].runtime == "python3.15"
+    error_message = "DR5: Lambda runtime must be python3.15."
   }
 
   # DR6 — NO vpc_config, so no NAT is required.

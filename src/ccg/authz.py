@@ -34,13 +34,43 @@ name is confirmed.
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .contracts import Decision, PolicyDecision, RemediationRequest
 
-_FORBIDDEN_CIDRS = frozenset({"0.0.0.0/0", "::/0"})
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def normalize_cidr(value: object) -> IPNetwork:
+    """Parse ``value`` into a canonical network, or raise ``ValueError``.
+
+    Single normalization helper shared by the authorization model and the tool
+    layer. Surrounding whitespace is stripped and parsing is strict, so host
+    bits set (``10.0.0.1/8``) are rejected. Equivalent spellings collapse to
+    one network (``::0/0``, ``0:0:0:0:0:0:0:0/0`` and ``::/0`` are the same
+    object; ``0.0.0.0/00`` parses as ``0.0.0.0/0``). Non-strings are rejected.
+    """
+    if not isinstance(value, str):
+        raise ValueError("CIDR must be a string")
+    try:
+        return ipaddress.ip_network(value.strip(), strict=True)
+    except ValueError as exc:  # includes AddressValueError / NetmaskValueError
+        raise ValueError(f"invalid CIDR: {exc}") from exc
+
+
+def is_global_open_cidr(value: object) -> bool:
+    """Fail-closed test for the global-open ingress forbid.
+
+    True when ``value`` parses to a prefix length of 0 (any spelling) or cannot
+    be parsed at all. An unparseable CIDR is never treated as safe.
+    """
+    try:
+        return normalize_cidr(value).prefixlen == 0
+    except ValueError:
+        return True
 
 # ---------------------------------------------------------------------------
 # Cedar action ID helpers
@@ -111,10 +141,12 @@ def _missing_demo_tag(ctx: AuthzContext) -> bool:
 
 
 def _global_open_ingress(ctx: AuthzContext) -> bool:
-    return (
-        ctx.request.tool == "security_group_correction"
-        and ctx.request.parameters.get("proposed_cidr") in _FORBIDDEN_CIDRS
-    )
+    if ctx.request.tool != "security_group_correction":
+        return False
+    proposed = ctx.request.parameters.get("proposed_cidr")
+    if proposed is None:  # absent parameter is not an open CIDR; the tool validates presence
+        return False
+    return is_global_open_cidr(proposed)
 
 
 def _public_s3(ctx: AuthzContext) -> bool:

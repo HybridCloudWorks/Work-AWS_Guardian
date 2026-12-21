@@ -15,7 +15,7 @@ reviewed HCP run. The variable-validation subset is also machine-checked by
 | # | Control | Attribute (resource.field) | Expected value |
 |---|---|---|---|
 | S1 | Object expiration = 30 days | `aws_s3_bucket_lifecycle_configuration.audit.rule[0].expiration.days` | `30` |
-| S2 | Noncurrent version expiration = 30 days | `aws_s3_bucket_lifecycle_configuration.audit.rule[0].noncurrent_version_expiration.noncurrent_days` | `30` |
+| S2 | Noncurrent version expiration = 1 day (total retention ~30 days; delete-marker cleanup rule added, see tests/hardening.tftest.hcl H1-H3) | `aws_s3_bucket_lifecycle_configuration.audit.rule[0].noncurrent_version_expiration.noncurrent_days` | `1` |
 | S3 | Abort incomplete MPU = 7 days | `aws_s3_bucket_lifecycle_configuration.audit.rule[0].abort_incomplete_multipart_upload.days_after_initiation` | `7` |
 | S4 | Default SSE = AES256 | `aws_s3_bucket_server_side_encryption_configuration.audit.rule[0].apply_server_side_encryption_by_default.sse_algorithm` | `AES256` |
 | S5 | Block public ACLs | `aws_s3_bucket_public_access_block.audit.block_public_acls` | `true` |

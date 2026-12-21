@@ -22,8 +22,15 @@ AgentCore has two independent enforcement switches:
 
 * **Engine-level mode** (``policyEngineConfiguration.mode``): ``ENFORCE`` means
   the Gateway acts on the policy engine's decision; ``LOG_ONLY`` means the
-  Gateway evaluates but never blocks. In ``LOG_ONLY`` every call that reaches the
-  Gateway succeeds at the engine level regardless of forbids.
+  engine evaluates policies without enforcing the result. The safety basis under
+  ``LOG_ONLY`` is that no permit is active, never that forbids block: forbids are
+  not relied on while the engine is not enforcing.
+  :class:`AgentCoreGatewayClient` therefore refuses any ALLOW that does not
+  carry ``ENFORCE`` (see ``_require_unambiguous_allow``).
+  NOTE: :class:`FaithfulAgentCoreEmulator` returns DENY under ``LOG_ONLY``. That
+  is a deliberately conservative model (the demo and rehearsal depend on it), not
+  a claim about live behavior; the live behavior is confirmed in the gate-0.2
+  capture (issue #75).
 * **Per-policy mode**: a permit policy is only ``ACTIVE`` after the control plane
   confirms it (``UpdatePolicy`` -> poll ``GetPolicy.status == ACTIVE``).
 
@@ -57,10 +64,9 @@ class GatewayEnforcementMode(StrEnum):
     Mirrors ``policyEngineConfiguration.mode`` on the real Gateway.
     """
 
-    #: Gateway evaluates but does not act on the decision. No permit is enforced;
-    #: because default-deny still has no active permit, nothing is actually
-    #: authorized — the posture is fail-open-at-engine but safe only because no
-    #: permit exists to grant.
+    #: Engine evaluates policies without enforcing the result. Safety rests only
+    #: on there being no active permit to grant; forbids are NOT relied on to
+    #: block in this mode. The client refuses any ALLOW reported under LOG_ONLY.
     LOG_ONLY = "LOG_ONLY"
     #: Gateway acts on the policy engine's decision; denies are blocked and an
     #: active permit grants.
@@ -199,9 +205,9 @@ class FaithfulAgentCoreEmulator:
                     mode=mode,
                 )
 
-        # 2. No active, propagated permit -> default deny. In LOG_ONLY no permit is
-        #    ever active, so this path is also what makes LOG_ONLY safe: there is
-        #    simply nothing to authorize a mutation.
+        # 2. No active, propagated permit -> default deny. LOG_ONLY is modelled
+        #    conservatively as DENY (live behavior: gate-0.2 capture, issue #75);
+        #    the safety basis is that no permit is active, not that forbids block.
         if mode is GatewayEnforcementMode.LOG_ONLY or not self.policy_view.permit_active:
             reason = (
                 "engine LOG_ONLY: no permit enforced"
@@ -286,13 +292,42 @@ class AgentCoreGatewayClient(GatewayInvocationPort):
     def invoke(self, request: RemediationRequest) -> InvocationResult:
         return self._skeleton.run(request, self._decide)
 
-    def _decide(self, request: RemediationRequest) -> PolicyDecision:
-        response = self._transport.authorize(request)
-        if response.decision is Decision.ALLOW and not response.determining_policy_ids:
-            # Fail closed: the Gateway returned ALLOW with no determining policy.
+    @staticmethod
+    def _require_unambiguous_allow(
+        request: RemediationRequest, response: GatewayResponse
+    ) -> None:
+        """Fail closed unless an ALLOW is internally consistent (Cedar-first).
+
+        The client never substitutes its own decision; it only refuses to act on
+        an ALLOW that cannot be trusted as an enforced, request-specific grant.
+        """
+        if not response.determining_policy_ids:
             raise AmbiguousDecisionError(
                 "transport returned ALLOW with no determining policy; refusing (fail-closed)"
             )
+        if response.enforcement_mode is not GatewayEnforcementMode.ENFORCE:
+            raise AmbiguousDecisionError(
+                f"transport returned ALLOW under engine mode {response.enforcement_mode!s}; "
+                "only ENFORCE allows are acted on (fail-closed)"
+            )
+        expected_action = to_cedar_action_id(request.tool)
+        if response.action_id != expected_action:
+            raise AmbiguousDecisionError(
+                "transport returned ALLOW for a different action than requested "
+                f"(got {response.action_id!r}, expected {expected_action!r}); refusing (fail-closed)"
+            )
+        forbid_ids = {rule.policy_id for rule in FORBID_RULES}
+        conflicting = sorted(forbid_ids.intersection(response.determining_policy_ids))
+        if conflicting:
+            raise AmbiguousDecisionError(
+                f"transport returned ALLOW with forbid policy among determining policies "
+                f"{conflicting}; refusing (fail-closed)"
+            )
+
+    def _decide(self, request: RemediationRequest) -> PolicyDecision:
+        response = self._transport.authorize(request)
+        if response.decision is Decision.ALLOW:
+            self._require_unambiguous_allow(request, response)
         return PolicyDecision(
             decision=response.decision,
             request_id=request.request_id,

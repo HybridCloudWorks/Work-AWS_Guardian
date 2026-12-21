@@ -8,11 +8,20 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import json
+import re
 from uuid import uuid4
 
 from .api import AuthenticatedPrincipal, ComplianceApi, UnauthorizedError
+from .audit import AuditWriteError
 from .auth import PrincipalResolver, TokenVerifier
 from .contracts import PolicyActivationRequest, RemediationCommand
+from .gateway_core import AmbiguousDecisionError
+
+#: Accepted shape for ``request_id`` and ``x-correlation-id``: 1-128 characters
+#: from ``A-Za-z0-9._:-``. Anything else (control characters, whitespace, other
+#: punctuation, over-length values) is rejected with a 400 so untrusted ids never
+#: reach logs or audit records. Matched with ``fullmatch`` (no trailing newline).
+_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
 class ApiHttpAdapter:
@@ -40,8 +49,15 @@ class ApiHttpAdapter:
         return cls(service, PrincipalResolver(verifier))
 
     def handle(self, event: Mapping[str, object]) -> dict[str, object]:
+        correlation_id: str | None = None
         try:
             principal = self._principal_resolver(event)
+            # Authenticate before parsing any body or header-derived ids so an
+            # unauthenticated caller gets 403, never a 400 that leaks parsing
+            # behaviour.
+            if not principal.authenticated:
+                raise UnauthorizedError("authentication is required")
+            correlation_id = self._correlation_id(event)
             method = str(event.get("httpMethod", "")).upper()
             path = str(event.get("path", ""))
             if method == "GET" and path == "/policy":
@@ -53,6 +69,8 @@ class ApiHttpAdapter:
                 query = self._query(event)
                 finding_id = query.get("finding_id")
                 request_id = query.get("request_id")
+                if request_id:
+                    self._validated_id(request_id, "request_id")
                 evidence = self._service.get_decision_evidence(
                     principal,
                     finding_id=str(finding_id) if finding_id else None,
@@ -64,11 +82,11 @@ class ApiHttpAdapter:
             if method == "POST" and path == "/policy/activation":
                 body = self._body(event)
                 request = PolicyActivationRequest(
-                    request_id=str(body.get("request_id", uuid4())),
-                    correlation_id=self._correlation_id(event),
+                    request_id=self._request_id(body),
+                    correlation_id=correlation_id,
                     actor=principal.actor,
                     requested_version=str(body["requested_version"]),
-                    expected_generation=int(body["expected_generation"]),
+                    expected_generation=self._strict_int(body["expected_generation"]),
                     reason=str(body["reason"]),
                     activate=self._strict_bool(body["activate"]),
                 )
@@ -79,8 +97,8 @@ class ApiHttpAdapter:
                 if not isinstance(parameters, Mapping):
                     raise ValueError("parameters must be an object")
                 command = RemediationCommand(
-                    request_id=str(body.get("request_id", uuid4())),
-                    correlation_id=self._correlation_id(event),
+                    request_id=self._request_id(body),
+                    correlation_id=correlation_id,
                     actor=principal.actor,
                     finding_id=str(body["finding_id"]),
                     tool=str(body["tool"]),
@@ -91,10 +109,30 @@ class ApiHttpAdapter:
                 result = self._service.request_remediation(principal, command)
                 return self._response(200, result.to_record())
             return self._response(404, {"error": "not found"})
-        except UnauthorizedError as exc:
-            return self._response(403, {"error": str(exc)})
+        except UnauthorizedError:
+            # Generic body: never name the missing role or the failed check.
+            return self._response(403, {"error": "forbidden"})
+        except (AuditWriteError, AmbiguousDecisionError):
+            # Fail closed without detail; the correlation id lets operators find
+            # the server-side record.
+            return self._response(
+                500,
+                {"error": "internal error", "correlation_id": correlation_id or str(uuid4())},
+            )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             return self._response(400, {"error": f"invalid request: {type(exc).__name__}"})
+
+    @staticmethod
+    def _validated_id(value: object, name: str) -> str:
+        if not isinstance(value, str) or _ID_PATTERN.fullmatch(value) is None:
+            raise ValueError(f"{name} must match [A-Za-z0-9._:-]{{1,128}}")
+        return value
+
+    @classmethod
+    def _request_id(cls, body: Mapping[str, object]) -> str:
+        if "request_id" not in body:
+            return str(uuid4())
+        return cls._validated_id(body["request_id"], "request_id")
 
     @staticmethod
     def _body(event: Mapping[str, object]) -> dict[str, object]:
@@ -118,7 +156,9 @@ class ApiHttpAdapter:
     def _correlation_id(event: Mapping[str, object]) -> str:
         headers = event.get("headers", {})
         if isinstance(headers, Mapping):
-            return str(headers.get("x-correlation-id") or headers.get("X-Correlation-Id") or uuid4())
+            for name, value in headers.items():
+                if isinstance(name, str) and name.casefold() == "x-correlation-id" and value:
+                    return ApiHttpAdapter._validated_id(value, "x-correlation-id")
         return str(uuid4())
 
     @staticmethod
