@@ -202,6 +202,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: trufflesecurity/trufflehog@v3.100.1
+      - uses: trufflesecurity/trufflehog@v3.100.2
         with:
           extra_args: --results=verified,unknown
