@@ -177,9 +177,9 @@
   - **Done (2026-12-21):** blanket "accesskey" key-matching removed so the non-secret `AccessKeyId` is preserved while secret halves still redact; list elements recurse with the parent key; PEM-block and JWT patterns added to `redact_text`; covered by the expanded `tests/test_audit.py::RedactionTests`.
   - _Requirements: CCG-REQ-035_
 
-- [ ] 7.6 Terraform trust hygiene (L4/L5)
+- [x] 7.6 Terraform trust hygiene (L4/L5)
   - Mark the four `*_role_policy_json` outputs in `outputs.tf` `sensitive = true`; add an `aws:SourceArn` condition to the Gateway assume-role trust once the deployed Gateway ARN is captured (live-gated).
-  - **Done (2026-12-21):** all four policy-JSON outputs carry `sensitive = true`. **Remaining (live-gated):** the `aws:SourceArn`/`aws:SourceAccount` trust condition waits for the deployed Gateway ARN (tracked with the capability capture and ADR-0007).
+  - **Done (2026-12-21):** all four policy-JSON outputs carry `sensitive = true`. The `aws:SourceArn`/`aws:SourceAccount` condition is implemented in `modules/agentcore-gateway` as the optional `gateway_arn_for_trust` variable (default `null`, validated as a bedrock-agentcore gateway ARN). When null the trust policy is passed through unchanged; when set, `StringEquals aws:SourceAccount` (current account) and `ArnLike aws:SourceArn` are merged into each trust statement. Plan-only native tests in `tests/gateway_policy.tftest.hcl` (T1-T4) cover default-null, valid ARN, and invalid ARN rejection. **Remaining (live-gated, issue #75):** supplying the real deployed Gateway ARN. **Verification status:** prepared, not verified; `terraform fmt/validate/test` could not be run in this session (shell returned no output), so run them in CI or locally before relying on this.
   - _Requirements: CCG-REQ-044, CCG-REQ-039_
 
 - [x] 7.7 Record the ENFORCE activation ADR and reviewed default-deny baseline (C1/C2 remainder)

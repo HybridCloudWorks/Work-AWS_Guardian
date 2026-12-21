@@ -379,6 +379,13 @@
         "chatSessionId": "sess_f2b63159-b046-4466-a540-5ebee2b0f591",
         "timestamp": 1791767571471
       }
+    ],
+    "7.6 Terraform trust hygiene (L4/L5)": [
+      {
+        "executionId": "083ef9f7-75e6-496e-abe6-511ea8c47d98",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797887288941
+      }
     ]
   }
 }

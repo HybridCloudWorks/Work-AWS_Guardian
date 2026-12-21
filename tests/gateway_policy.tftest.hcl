@@ -30,6 +30,12 @@ mock_provider "aws" {
     }
   }
 
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111122223333"
+    }
+  }
+
   mock_resource "aws_bedrockagentcore_policy_engine" {
     defaults = {
       policy_engine_arn = "arn:aws:bedrock-agentcore:us-east-1:111122223333:policy-engine/ccg_poc_policy_engine"
@@ -112,6 +118,80 @@ run "gateway_boundary_disabled_by_default" {
     condition     = aws_iam_role.gateway_execution.name == "ccg-poc-gateway-exec"
     error_message = "G6: the gateway execution role must still be created when disabled."
   }
+}
+
+# Confused-deputy trust conditions (task 7.6; CCG-REQ-044, CCG-REQ-039).
+run "gateway_trust_default_null_unchanged" {
+  command = plan
+
+  module {
+    source = "./modules/agentcore-gateway"
+  }
+
+  variables {
+    name_prefix             = "ccg-poc"
+    assume_role_policy_json = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"bedrock-agentcore.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"
+    execution_policy_json   = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    # gateway_arn_for_trust defaults to null
+  }
+
+  # T1 — null leaves the trust policy byte-for-byte and adds no SourceArn.
+  assert {
+    condition = (
+      !strcontains(aws_iam_role.gateway_execution.assume_role_policy, "aws:SourceArn") &&
+      !strcontains(aws_iam_role.gateway_execution.assume_role_policy, "aws:SourceAccount") &&
+      !strcontains(aws_iam_role.gateway_execution.assume_role_policy, "Condition")
+    )
+    error_message = "T1: with gateway_arn_for_trust = null the trust policy must be unchanged."
+  }
+}
+
+run "gateway_trust_arn_adds_conditions" {
+  command = plan
+
+  module {
+    source = "./modules/agentcore-gateway"
+  }
+
+  variables {
+    name_prefix             = "ccg-poc"
+    assume_role_policy_json = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"bedrock-agentcore.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"
+    execution_policy_json   = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    gateway_arn_for_trust   = "arn:aws:bedrock-agentcore:us-east-1:111122223333:gateway/ccg-poc-gateway-abc1234567"
+  }
+
+  # T2 — both conditions are present with the expected values.
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.gateway_execution.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "111122223333" &&
+      jsondecode(aws_iam_role.gateway_execution.assume_role_policy).Statement[0].Condition.ArnLike["aws:SourceArn"] == "arn:aws:bedrock-agentcore:us-east-1:111122223333:gateway/ccg-poc-gateway-abc1234567"
+    )
+    error_message = "T2: a valid gateway ARN must add aws:SourceAccount and aws:SourceArn conditions."
+  }
+
+  # T3 — the original principal/action are preserved.
+  assert {
+    condition     = jsondecode(aws_iam_role.gateway_execution.assume_role_policy).Statement[0].Action == "sts:AssumeRole"
+    error_message = "T3: the original trust statement must be preserved."
+  }
+}
+
+run "gateway_trust_invalid_arn_rejected" {
+  command = plan
+
+  module {
+    source = "./modules/agentcore-gateway"
+  }
+
+  variables {
+    name_prefix             = "ccg-poc"
+    assume_role_policy_json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    execution_policy_json   = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    gateway_arn_for_trust   = "arn:aws:s3:::not-a-gateway"
+  }
+
+  # T4 — a non-gateway ARN fails variable validation.
+  expect_failures = [var.gateway_arn_for_trust]
 }
 
 # =============================================================================
