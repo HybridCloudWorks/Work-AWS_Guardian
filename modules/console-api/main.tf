@@ -86,7 +86,7 @@ resource "aws_lambda_function" "api" {
   function_name = "${var.name_prefix}-api"
   description   = "CCG POC read/control-plane API: findings, policy status, activation."
 
-  runtime = "python3.14"
+  runtime = "python3.15"
   handler = "ccg.api_handler.lambda_handler"
   # Role placeholder: the console/API Lambda runs under the dedicated API role
   # (identity module, `-api`). That role reads findings/audit and assumes the

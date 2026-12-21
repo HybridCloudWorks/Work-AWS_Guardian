@@ -15,13 +15,17 @@ _SENSITIVE_KEY_PARTS = (
     "secret",
     "token",
     "authorization",
-    "accesskey",
     "credential",
     "privatekey",
     "cookie",
     "audio",
     "transcript",
 )
+
+# Note (M7): "accesskey" is deliberately absent from the parts above. An
+# ``AccessKeyId`` is a non-secret identifier operators legitimately need in
+# evidence, so it is preserved; its secret counterparts (``SecretAccessKey``,
+# session tokens) still redact via the "secret"/"token" parts.
 
 
 def _redact(value: JsonValue, key: str | None = None) -> JsonValue:
@@ -31,8 +35,11 @@ def _redact(value: JsonValue, key: str | None = None) -> JsonValue:
             return "[REDACTED]"
     if isinstance(value, dict):
         return {item_key: _redact(item, item_key) for item_key, item in value.items()}
+    # List elements recurse with the parent key as context, so a list of scalars
+    # under a sensitive key redacts element-wise and dicts inside lists still
+    # apply their own key rules (M7).
     if isinstance(value, list):
-        return [_redact(item) for item in value]
+        return [_redact(item, key) for item in value]
     return value
 
 
@@ -55,6 +62,10 @@ _SECRET_TEXT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?i)\b(?:bearer|token|secret|password|api[_-]?key|authorization)\b"
         r"\s*[:=]?\s*\S+"
     ),
+    # PEM private-key blocks (header through matching END footer).
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+    # JWT-shaped tokens: three dot-separated base64url segments.
+    re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b"),
 )
 
 _REDACTED_TEXT = "[REDACTED]"

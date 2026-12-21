@@ -91,8 +91,8 @@ deploy role.
 ## Pre-distribution checklist (not yet done)
 
 - [ ] Lambda packaging: modules currently reference `placeholder.zip`; wire real
-      artifact build (zip or container image if Python 3.14 managed runtime is
-      unavailable — see ADR 0006) before a consumable release.
+      artifact build (zip or container image if the Python 3.15 managed runtime is
+      unavailable in the deploy region — see ADR-0008) before a consumable release.
 - [ ] Tag a module version; optionally publish to the Terraform Registry.
 - [ ] Add a "Launch Stack" URL for `bootstrap-role.yaml` once hosted.
 - [ ] Verify each `enable_*` path applies cleanly in a real sandbox (gated on

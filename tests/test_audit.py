@@ -9,6 +9,7 @@ from ccg.audit import (
     JsonLineAuditSink,
     MultiplexAuditSink,
     redact_details,
+    redact_text,
 )
 from ccg.contracts import AuditEvent
 from ccg.ports import AuditSink
@@ -60,6 +61,49 @@ class RedactionTests(unittest.TestCase):
         written = json.loads(stream.getvalue())
         self.assertEqual(written["details"]["token"], "[REDACTED]")
         self.assertEqual(written["details"]["tool"], "tagging")
+
+    def test_access_key_id_is_preserved_but_secret_halves_redacted(self) -> None:
+        # M7: AccessKeyId is a non-secret identifier operators need; the secret
+        # halves must still redact.
+        details = {
+            "AccessKeyId": "AKIAIOSFODNN7EXAMPLE",  # pragma: allowlist secret
+            "SecretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",  # pragma: allowlist secret
+            "SessionToken": "tok",  # pragma: allowlist secret
+            "outcome": "rotated",
+        }
+        redacted = redact_details(details)
+        self.assertEqual(redacted["AccessKeyId"], "AKIAIOSFODNN7EXAMPLE")
+        self.assertEqual(redacted["SecretAccessKey"], "[REDACTED]")
+        self.assertEqual(redacted["SessionToken"], "[REDACTED]")
+        self.assertEqual(redacted["outcome"], "rotated")
+
+    def test_list_elements_recurse_with_parent_key_context(self) -> None:
+        # Dicts inside lists apply their own key rules; scalars under a
+        # sensitive parent key are redacted wholesale (M7).
+        details = {
+            "notes": [{"token": "abc", "safe": "keep"}, {"safe": "also-keep"}],
+            "session_tokens": ["t-1", "t-2"],
+            "plain_list": ["visible-1", {"inner": "visible-2"}],
+        }
+        redacted = redact_details(details)
+        self.assertEqual(redacted["notes"][0]["token"], "[REDACTED]")
+        self.assertEqual(redacted["notes"][0]["safe"], "keep")
+        self.assertEqual(redacted["notes"][1]["safe"], "also-keep")
+        self.assertEqual(redacted["session_tokens"], "[REDACTED]")
+        self.assertEqual(redacted["plain_list"][0], "visible-1")
+        self.assertEqual(redacted["plain_list"][1]["inner"], "visible-2")
+
+    def test_redact_text_masks_pem_and_jwt_shapes(self) -> None:
+        pem = "-----BEGIN RSA PRIVATE KEY-----\nMIICXQIBAAKBgQ\n-----END RSA PRIVATE KEY-----"
+        jwt = (
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjY2ctZGVtbyJ9."
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c"
+        )
+        bearer = "Authorization: Bearer abc123"
+        for sample in (pem, jwt, bearer):
+            self.assertNotIn(sample, redact_text(f"prefix {sample} suffix"))
+        kept = redact_text("finding s3-encryption-missing remains visible")
+        self.assertEqual(kept, "finding s3-encryption-missing remains visible")
 
 
 class RequiredFieldsAndDeterminismTests(unittest.TestCase):

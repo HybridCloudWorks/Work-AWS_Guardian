@@ -35,7 +35,7 @@ resource "aws_lambda_function" "voice_adapter" {
   function_name = "${var.name_prefix}-voice-adapter"
   description   = "CCG POC read-only Nova Sonic voice adapter — finding summaries only; no mutation tools."
 
-  runtime          = "python3.14"
+  runtime          = "python3.15"
   handler          = "ccg.voice_handler.lambda_handler"
   role             = aws_iam_role.voice_adapter[0].arn
   filename         = local.lambda_package

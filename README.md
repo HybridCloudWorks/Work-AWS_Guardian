@@ -8,7 +8,7 @@ AWS sandbox proof-of-concept that detects Well-Architected **Security-pillar** d
 
 ## What actually works today
 
-- **Offline domain model** (`src/ccg/`, Python 3.14): discovery normalization, Cedar-first authorization model with a faithful AgentCore transport emulator, four idempotent remediation tools, audited policy-activation control plane, finding-reconciliation lifecycle, Cognito/API control plane, read-only Nova Sonic voice mock, and a redacting audit sink.
+- **Offline domain model** (`src/ccg/`, Python 3.15 — latest stable line only, ADR-0008): discovery normalization, Cedar-first authorization model with a faithful AgentCore transport emulator, four idempotent remediation tools with payload-bound idempotency keys, audited policy-activation control plane, evidence-bound finding-reconciliation lifecycle, Cognito/API control plane, read-only Nova Sonic voice mock, and a redacting audit sink.
 - **Validation:** 388 Python tests + 15 Terraform native tests + 14 console tests, all green in CI (plus CodeQL and secret scanning).
 - **Runnable end-to-end demo, no AWS required:**
   ```bash
@@ -41,7 +41,7 @@ Use a dedicated sandbox account only. Remediation is off by default. No credenti
 
 | Tool | Version | Source of truth |
 |---|---|---|
-| Python | 3.14 | `requires-python` in [`pyproject.toml`](pyproject.toml) |
+| Python | 3.15.x (latest stable line only; earlier 3.x unsupported — ADR-0008) | `requires-python` in [`pyproject.toml`](pyproject.toml) |
 | Terraform | >= 1.8 (CI uses 1.16.5) | `required_version` in [`versions.tf`](versions.tf) |
 | Node.js | 24.11.1 (console only) | `console` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
 

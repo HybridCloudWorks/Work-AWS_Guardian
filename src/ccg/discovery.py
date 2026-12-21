@@ -184,6 +184,9 @@ class DiscoveryCoordinator:
             signals_seen=signals_seen,
             findings_upserted=findings_upserted,
             failures=tuple(failures),
+            # Derived in the contract too; set explicitly so the returned run is
+            # immediately usable as reconciliation evidence (CCG-REQ-042).
+            partial=bool(failures),
         )
 
         # Emit run-level metrics. `outcome` is a low-cardinality class, never a

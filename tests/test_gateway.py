@@ -92,6 +92,62 @@ class GatewayBoundaryTests(unittest.TestCase):
         self.assertTrue(second.tool_result.idempotency_replayed)
         self.assertEqual(self.calls, 1)
 
+    def test_same_key_with_changed_payload_is_rejected_without_execution(self) -> None:
+        # H3 / CCG-REQ-041 / ACC-16: replaying a key against a different
+        # payload must be rejected before the tool runs.
+        self.gateway.activate_permits("v1")
+        first = self.gateway.invoke(self.request(parameters={"algorithm": "AES256"}))
+        conflict = self.gateway.invoke(
+            self.request(parameters={"algorithm": "aws:kms"})
+        )
+        self.assertEqual(first.tool_result.outcome, ToolOutcome.APPLIED)
+        self.assertEqual(conflict.tool_result.outcome, ToolOutcome.FAILED)
+        self.assertIn("idempotency key", conflict.tool_result.message)
+        self.assertFalse(conflict.tool_result.idempotency_replayed)
+        self.assertEqual(self.calls, 1)  # the conflicting payload never executed
+        self.assertEqual(
+            self.audit.events[-1].event_type, "remediation.idempotency_conflict"
+        )
+        self.assertEqual(self.audit.events[-1].outcome, "REJECTED")
+
+    def test_same_key_changed_tool_is_also_a_conflict(self) -> None:
+        self.gateway.activate_permits("v1")
+        first = self.gateway.invoke(self.request())
+        # Same key, different tool -> different payload digest -> conflict.
+        conflict = self.gateway.invoke(self.request(tool="security_group_correction"))
+        self.assertEqual(first.tool_result.outcome, ToolOutcome.APPLIED)
+        self.assertEqual(conflict.tool_result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(self.calls, 1)
+
+    def test_failed_execution_is_never_replayed_from_cache(self) -> None:
+        # H3: only APPLIED/NOOP outcomes are replayable; a FAILED execution
+        # under a key may be retried with the same payload rather than
+        # inherited, and a later success becomes the cached outcome.
+        self.calls = 0
+        outcomes = iter((ToolOutcome.FAILED, ToolOutcome.APPLIED, ToolOutcome.APPLIED))
+
+        def flaky(request: RemediationRequest) -> ToolResult:
+            self.calls += 1
+            return ToolResult(
+                outcome=next(outcomes),
+                tool=request.tool,
+                target_arn=request.target.arn,
+                changed=False,
+                message="scripted outcome",
+            )
+
+        audit = RecordingAuditSink()
+        gateway = InMemoryCedarGateway(audit)
+        gateway.register("s3_encryption_enablement", flaky)
+        gateway.activate_permits("v1")
+        failed = gateway.invoke(self.request())
+        retry = gateway.invoke(self.request())  # same key + payload: retry allowed
+        replay = gateway.invoke(self.request())  # now cached as APPLIED
+        self.assertEqual(failed.tool_result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(retry.tool_result.outcome, ToolOutcome.APPLIED)
+        self.assertTrue(replay.tool_result.idempotency_replayed)
+        self.assertEqual(self.calls, 3)  # failed + retry executed; replay did not
+
     def test_unknown_tool_is_denied(self) -> None:
         self.gateway.activate_permits("v1")
         result = self.gateway.invoke(self.request(tool="disable_cloudtrail"))

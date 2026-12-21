@@ -92,7 +92,7 @@ variable "enable_identity_roles" {
 }
 
 variable "enable_discovery" {
-  description = "Deploy the EventBridge schedule and Python 3.14 discovery Lambda. Set true only after gate-0.2 discovery role and read-only source permissions are confirmed."
+  description = "Deploy the EventBridge schedule and Python 3.15 discovery Lambda. Set true only after gate-0.2 discovery role and read-only source permissions are confirmed."
   type        = bool
   default     = false
 }

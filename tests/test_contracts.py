@@ -100,6 +100,104 @@ class ContractTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Deep-frozen nested mappings (M3 / CCG-REQ-043)
+# ---------------------------------------------------------------------------
+
+class ContractImmutabilityTests(unittest.TestCase):
+    """Post-construction mutation of nested contract values must raise."""
+
+    def test_nested_parameters_are_deep_frozen(self) -> None:
+        request = RemediationRequest(
+            request_id="req-1",
+            correlation_id="corr-1",
+            actor="admin",
+            tool="compliant_tagging",
+            target=_target(),
+            parameters={"desired_tags": {"Owner": "ccg-demo"}},
+            idempotency_key="idem-1",
+        )
+        with self.assertRaises(TypeError):
+            request.parameters["extra"] = "1"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            request.parameters["desired_tags"]["Owner"] = "evil"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            request.target.tags["CCGDemo"] = "false"  # type: ignore[index]
+
+    def test_audit_event_details_and_tool_result_details_are_frozen(self) -> None:
+        from ccg.contracts import ToolResult, ToolOutcome
+
+        ev = AuditEvent(
+            event_id="evt-1",
+            event_type="remediation.execution",
+            actor="admin",
+            request_id="req-1",
+            correlation_id="corr-1",
+            outcome="APPLIED",
+            occurred_at=NOW,
+            details={"tool": "t", "nested": {"k": "v"}, "items": ["a"]},
+        )
+        with self.assertRaises(TypeError):
+            ev.details["tool"] = "other"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            ev.details["nested"]["k"] = "other"  # type: ignore[index]
+        with self.assertRaises(AttributeError):
+            ev.details["items"].append("b")  # type: ignore[attr-defined]
+
+        result = ToolResult(
+            outcome=ToolOutcome.APPLIED,
+            tool="t",
+            target_arn="arn:aws:s3:::ccg-demo",
+            changed=True,
+            message="ok",
+            details={"error_type": "none", "nested": {"k": "v"}},
+        )
+        with self.assertRaises(TypeError):
+            result.details["error_type"] = "tampered"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            result.details["nested"]["k"] = "tampered"  # type: ignore[index]
+
+    def test_finding_accepted_risk_and_signal_attributes_are_frozen(self) -> None:
+        from ccg.contracts import DiscoverySignal
+
+        finding = _finding(accepted_risk={"owner": "ops", "reason": "demo"})
+        assert finding.accepted_risk is not None
+        with self.assertRaises(TypeError):
+            finding.accepted_risk["owner"] = "attacker"  # type: ignore[index]
+
+        signal = DiscoverySignal(
+            signal_id="sig-1",
+            rule_id="missing-tag-owner",
+            source="config",
+            target=_target(),
+            severity=Severity.MEDIUM,
+            title="t",
+            evidence_refs=("config:sig-1",),
+            detected_at=NOW,
+            correlation_id="corr-1",
+            attributes={"expected_tags": {"Owner": "ccg"}},
+        )
+        with self.assertRaises(TypeError):
+            signal.attributes["expected"] = "x"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            signal.attributes["expected_tags"]["Owner"] = "attacker"  # type: ignore[index]
+
+    def test_frozen_contracts_still_serialize_deterministically(self) -> None:
+        request = RemediationRequest(
+            request_id="req-1",
+            correlation_id="corr-1",
+            actor="admin",
+            tool="compliant_tagging",
+            target=_target(),
+            parameters={"desired_tags": {"Owner": "ccg-demo"}, "order": ["a", "b"]},
+            idempotency_key="idem-1",
+        )
+        self.assertEqual(request.to_json(), request.to_json())
+        record = request.to_record()
+        self.assertEqual(record["parameters"]["desired_tags"]["Owner"], "ccg-demo")
+        self.assertEqual(record["parameters"]["order"], ["a", "b"])
+
+
+# ---------------------------------------------------------------------------
 # §4.1 Finding — new fields and property aliases
 # ---------------------------------------------------------------------------
 

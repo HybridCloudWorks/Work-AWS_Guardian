@@ -18,24 +18,30 @@ output "application_log_group_name" {
   value       = module.observability.log_group_name
 }
 
+# Policy-JSON outputs are marked sensitive (P2.9 / L5, CCG-REQ-044): IAM policy
+# documents are trust-relevant and must not render in plaintext plan/CI output.
 output "discovery_role_policy_json" {
   description = "Least-privilege policy document for the read-only discovery role."
   value       = module.iam_policies.discovery_policy_json
+  sensitive    = true
 }
 
 output "tool_execution_role_policy_json" {
   description = "Least-privilege policy document for the sandbox-gated tool-execution role."
   value       = module.iam_policies.tool_execution_policy_json
+  sensitive    = true
 }
 
 output "control_plane_role_policy_json" {
   description = "Least-privilege policy document for the policy-activation control-plane role."
   value       = module.iam_policies.control_plane_policy_json
+  sensitive    = true
 }
 
 output "audit_reader_role_policy_json" {
   description = "Read-only policy document for the audit-reader role."
   value       = module.iam_policies.audit_reader_policy_json
+  sensitive    = true
 }
 
 output "agentcore_gateway_execution_role_arn" {

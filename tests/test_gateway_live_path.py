@@ -252,6 +252,32 @@ class SharedGatewayMatrixTests(unittest.TestCase):
                 self.assertTrue(second.tool_result.idempotency_replayed)
                 self.assertEqual(driver.calls, 1)
 
+    def test_idempotency_key_conflict_rejects_changed_payload(self) -> None:
+        """H3 / CCG-REQ-041 / ACC-16 on BOTH drivers: the same key bound to a
+        changed payload is rejected before tool execution and audited."""
+        for driver in self.drivers():
+            with self.subTest(driver=driver.name):
+                driver.activate("v1")
+                first = driver.gateway.invoke(
+                    _request(key="idem-conflict", parameters={"algorithm": "AES256"})
+                )
+                conflict = driver.gateway.invoke(
+                    _request(key="idem-conflict", parameters={"algorithm": "aws:kms"})
+                )
+                self.assertEqual(first.tool_result.outcome, ToolOutcome.APPLIED)
+                self.assertEqual(conflict.tool_result.outcome, ToolOutcome.FAILED)
+                self.assertFalse(conflict.tool_result.idempotency_replayed)
+                self.assertEqual(driver.calls, 1)
+                conflict_events = [
+                    e for e in driver.audit.events
+                    if e.event_type == "remediation.idempotency_conflict"
+                ]
+                self.assertEqual(len(conflict_events), 1)
+                self.assertEqual(conflict_events[0].outcome, "REJECTED")
+                self.assertEqual(
+                    conflict_events[0].details["error_type"], "idempotency_key_conflict"
+                )
+
     def test_decision_evidence_completeness(self) -> None:
         for driver in self.drivers():
             with self.subTest(driver=driver.name):

@@ -216,8 +216,22 @@ class ReconciliationGateTests(unittest.TestCase):
         svc.record_tool_outcome("f-1", ToolOutcome.APPLIED, ctx)
         # In flight: gate blocked.
         self.assertTrue(teardown_blocking_findings(repo.list_findings()))
-        # Confirming discovery read (drift gone) resolves it.
-        svc.confirm_from_discovery("f-1", ctx, drift_still_present=False)
+        # Confirming discovery read (drift gone) resolves it, bound to the
+        # completed run's evidence (M1 / CCG-REQ-042).
+        from datetime import datetime, timezone
+
+        from ccg.contracts import DiscoveryRun
+
+        confirming_run = DiscoveryRun(
+            run_id="run-td",
+            correlation_id="corr-td",
+            started_at=datetime(2026, 9, 15, 12, 0, tzinfo=timezone.utc),
+            completed_at=datetime(2026, 9, 15, 12, 1, tzinfo=timezone.utc),
+            signals_seen=0,
+            findings_upserted=0,
+            failures=(),
+        )
+        svc.confirm_from_discovery("f-1", ctx, run=confirming_run, drift_still_present=False)
         self.assertEqual(repo.get("f-1").status, FindingStatus.RESOLVED)
         self.assertEqual(teardown_blocking_findings(repo.list_findings()), [])
 
