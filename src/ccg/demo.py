@@ -176,11 +176,15 @@ def run_demo() -> DemoResult:
     idempotent = bool(replay.tool_result and replay.tool_result.idempotency_replayed)
 
     # 6. Confirming discovery run: drift is gone, so no signal is produced. The
-    #    reconciler resolves the finding only because a clean read confirms it.
-    DiscoveryCoordinator([StaticDiscoverySource("config", [])], repo, audit).run("corr-demo-2")
+    #    reconciler resolves the finding only because the completed, non-partial
+    #    run's evidence (run ID + matching correlation) confirms it (M1).
+    confirming_run = DiscoveryCoordinator([StaticDiscoverySource("config", [])], repo, audit).run(
+        "corr-demo-2"
+    )
     reconciler.confirm_from_discovery(
         finding.finding_id,
         ReconcileContext(actor="discovery-agent", correlation_id="corr-demo-2", request_id="reconcile-demo-1"),
+        run=confirming_run,
         drift_still_present=False,
     )
 

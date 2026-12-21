@@ -1,11 +1,35 @@
+# =============================================================================
+# ACTION REQUIRED: this file names a single individual for every path.
+# One owner cannot provide independent review of their own changes.
+#   1. Add a second maintainer / security owner (an individual GitHub handle;
+#      team handles are not available on a personal repository, so none are
+#      listed here) to every security-sensitive entry below.
+#   2. Create a repository ruleset that requires code-owner review on the
+#      default branch, so these entries are enforced and not advisory.
+# See GOVERNANCE.md for the roles and the policy-change process.
+# =============================================================================
+
 # Default owner for everything in the repo.
 *                           @saulpatinojr
 
-# Security-sensitive paths — Cedar policy, IAM, and automation.
+# Security-sensitive paths: Cedar policy, IAM, Gateway, deployment, automation.
 # Changes here are security-sensitive per CONTRIBUTING.md / SECURITY.md.
 /policies/                  @saulpatinojr
 /modules/iam-policies/      @saulpatinojr
 /modules/gateway-policy/    @saulpatinojr
 /modules/agentcore-gateway/ @saulpatinojr
+/modules/identity/          @saulpatinojr
+/modules/audit-storage/     @saulpatinojr
+/modules/console-api/       @saulpatinojr
 /.github/workflows/         @saulpatinojr
 /.github/dependabot.yml     @saulpatinojr
+/deploy/                    @saulpatinojr
+/src/ccg/authz.py           @saulpatinojr
+/src/ccg/gateway*.py        @saulpatinojr
+/src/ccg/policy.py          @saulpatinojr
+/docs/adr/                  @saulpatinojr
+/main.tf                    @saulpatinojr
+/versions.tf                @saulpatinojr
+/.terraform.lock.hcl        @saulpatinojr
+/scripts/                   @saulpatinojr
+/CODEOWNERS                 @saulpatinojr

@@ -1,6 +1,6 @@
 import unittest
 
-from ccg.authz import decide, to_cedar_action_id
+from ccg.authz import decide, normalize_cidr, to_cedar_action_id
 from ccg.contracts import Decision, RemediationRequest, TargetRef
 from ccg.tools import REGISTERED_TOOLS
 
@@ -85,6 +85,48 @@ class AuthzOrderingTests(unittest.TestCase):
         d = decide_with(req(), permit_active=False)
         self.assertEqual(d.action_id, to_cedar_action_id("s3_encryption_enablement"))
         self.assertEqual(d.decision, Decision.DENY)
+
+
+class GlobalOpenIngressNormalizationTests(unittest.TestCase):
+    """Issue #82: any /0 spelling, or an unparseable CIDR, hits the global-open forbid."""
+
+    DENIED = (
+        " 0.0.0.0/0 ",
+        "0.0.0.0/00",
+        "::0/0",
+        "0:0:0:0:0:0:0:0/0",
+        "::/0",
+        "0.0.0.0/0",
+        "garbage",
+        "",
+        "10.0.0.1/8",  # host bits set: unparseable under strict parsing, fails closed
+        "1.0.0.0/1",
+        5,  # non-string
+    )
+
+    def test_variants_denied_by_forbid_even_with_permit(self) -> None:
+        for cidr in self.DENIED:
+            with self.subTest(cidr=cidr):
+                d = decide_with(
+                    req(tool="security_group_correction", parameters={"proposed_cidr": cidr}), permit_active=True
+                )
+                self.assertEqual(d.decision, Decision.DENY)
+                self.assertEqual(d.matched_policy_ids, ("always-deny-global-open-ingress",))
+
+    def test_compliant_cidrs_still_allowed(self) -> None:
+        for cidr in ("10.0.0.0/16", " 10.0.0.0/24 ", "2001:db8::/32"):
+            with self.subTest(cidr=cidr):
+                d = decide_with(
+                    req(tool="security_group_correction", parameters={"proposed_cidr": cidr}), permit_active=True
+                )
+                self.assertEqual(d.decision, Decision.ALLOW)
+
+    def test_normalize_cidr_collapses_equivalent_spellings(self) -> None:
+        self.assertEqual(normalize_cidr("::0/0"), normalize_cidr("0:0:0:0:0:0:0:0/0"))
+        self.assertEqual(normalize_cidr(" 10.0.0.0/16 ").prefixlen, 16)
+        for bad in ("garbage", "10.0.0.1/8", None, 5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                normalize_cidr(bad)
 
 
 if __name__ == "__main__":

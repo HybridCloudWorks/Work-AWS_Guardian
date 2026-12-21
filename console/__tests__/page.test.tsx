@@ -46,7 +46,12 @@ type FetchResult = { body: unknown; ok?: boolean; status?: number };
 function routeFetch(router: (url: string, init?: RequestInit) => FetchResult) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const { body, ok = true, status = 200 } = router(url, init);
-    return { ok, status, json: async () => body } as Response;
+    return {
+      ok,
+      status,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => body,
+    } as Response;
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
@@ -118,6 +123,7 @@ describe("HomePage", () => {
     await waitFor(() => expect(screen.getByText("LOG_ONLY")).toBeDefined());
 
     await userEvent.click(screen.getByRole("button", { name: "Activate permits" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
 
     await waitFor(() => {
       const activationCall = fetchMock.mock.calls.find((call) => String(call[0]).startsWith("/policy/activation"));
@@ -143,6 +149,7 @@ describe("HomePage", () => {
     await waitFor(() => expect(screen.getByText("LOG_ONLY")).toBeDefined());
 
     await userEvent.click(screen.getByRole("button", { name: "Activate permits" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
 
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("409"));
   });

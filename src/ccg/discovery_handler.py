@@ -17,8 +17,8 @@ import os
 from uuid import uuid4
 
 from .discovery import DiscoveryCoordinator
+from .inmemory import InMemoryFindingRepository, RecordingAuditSink
 from .observability import NullMetricSink
-from .testing import InMemoryFindingRepository, RecordingAuditSink
 
 
 def lambda_handler(event=None, context=None) -> dict:

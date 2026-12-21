@@ -10,6 +10,11 @@
 // after the first sandbox deploy, then re-run the policy analyzer before
 // task 1.3 is considered complete.
 //
+// ACTIVATION GATE: <GATEWAY_ARN> below is a deliberate activation blocker
+// (ADR-0007). Do not remove it until the deployed gateway ARN is known and the
+// analyzer (validationMode=FAIL_ON_ANY_FINDINGS) passes. Cedar CLI/analyzer
+// validation has NOT been run on this file; it is verified live or in CI later.
+//
 // Resource: every policy that names a specific action MUST use a specific
 // gateway ARN: resource == AgentCore::Gateway::"<gateway-arn>".
 // Replace <GATEWAY_ARN> with the value from `agentcore status` after deploy.
@@ -44,37 +49,62 @@
 //      group for all registered MCP tools. Actions outside the MCP hierarchy are
 //      denied by default; this forbid makes the intent explicit.
 //
+//   6. Hardened (task 8.5, issue #79): optional context attributes are read only
+//      behind a `context.input has <attr> &&` guard (the Cedar validator rejects
+//      unguarded reads of optional attributes, and a missing attribute would be
+//      an evaluation error, which Cedar treats as "policy does not apply", so the
+//      forbid would silently not fire). The open-internet CIDR forbid is widened
+//      from two exact strings to a set of patterns (see the CIDR note below).
+//
+// CIDR NOTE — what Cedar can and cannot express here:
+//   proposed_cidr is a plain String. Cedar `like` supports only `*` wildcards
+//   (any run of characters) and `==` is exact. Cedar has no regex, no string
+//   splitting, no integer parsing of a prefix length, and no CIDR arithmetic on
+//   Strings (the `ip()` extension type is not what the Gateway context carries
+//   for a String input). So these forbids are a best-effort DENYLIST of
+//   spellings, deliberately over-broad:
+//     - any value containing "/0" (covers /0, /00, ::/0, 0:0:0:0:0:0:0:0/0,
+//       10.0.0.0/0, trailing whitespace, and also zero-padded prefixes such as
+//       /08, which are refused rather than parsed),
+//     - the unspecified addresses 0.0.0.0* and "::" even without a prefix,
+//     - values with a space or comma (multi-value or smuggled lists).
+//   Cedar cannot prove a value is a canonical, specific, private CIDR. Canonical
+//   parsing (ipaddress.ip_network, fail closed on unparseable input, refuse any
+//   prefix-0 network) is enforced in src/ccg/authz.py and in the tool layer, and
+//   those remain authoritative. An allowlist-style `forbid unless` on private
+//   ranges is not added here because it would change which remediations are
+//   permitted; that is a product decision for a maintainer.
+//
 // REFERENCES:
 //   AGENTCORE_CAPABILITY_RECORD.md §1.3 (action format), §1.5 (resource),
 //   §1.6 (context), §2 (CCGDemo/Environment enforcement)
 
 // PLACEHOLDER — replace <GATEWAY_ARN> with the deployed gateway ARN.
 // Forbid open-internet ingress on security-group correction.
-// context.input.proposed_cidr must be a String (Cedar type), which matches the
-// inputSchema "type": "string" declaration for the proposed_cidr parameter.
+// proposed_cidr is declared required in ccg-schema.cedarschema, so it needs no
+// `has` guard; every optional attribute below does.
 forbid(
   principal,
   action == AgentCore::Action::"RemediationTarget___security_group_correction",
   resource == AgentCore::Gateway::"<GATEWAY_ARN>"
 ) when {
-  context.input.proposed_cidr == "0.0.0.0/0"
-};
-
-forbid(
-  principal,
-  action == AgentCore::Action::"RemediationTarget___security_group_correction",
-  resource == AgentCore::Gateway::"<GATEWAY_ARN>"
-) when {
-  context.input.proposed_cidr == "::/0"
+  context.input.proposed_cidr == "0.0.0.0/0" ||
+  context.input.proposed_cidr == "::/0" ||
+  context.input.proposed_cidr == "::" ||
+  context.input.proposed_cidr like "*/0*" ||
+  context.input.proposed_cidr like "0.0.0.0*" ||
+  context.input.proposed_cidr like "* *" ||
+  context.input.proposed_cidr like "*,*"
 };
 
 // Forbid the make_public flag on S3 encryption enablement.
-// make_public must be a Bool in the tool inputSchema.
+// make_public is optional in the schema, hence the `has` guard.
 forbid(
   principal,
   action == AgentCore::Action::"RemediationTarget___s3_encryption_enablement",
   resource == AgentCore::Gateway::"<GATEWAY_ARN>"
 ) when {
+  context.input has make_public &&
   context.input.make_public == true
 };
 

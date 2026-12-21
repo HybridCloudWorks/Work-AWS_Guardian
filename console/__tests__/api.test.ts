@@ -12,6 +12,7 @@ function mockFetch(payload: unknown, ok = true, status = 200) {
   const fetchMock = vi.fn().mockResolvedValue({
     ok,
     status,
+    headers: new Headers({ "content-type": "application/json" }),
     json: async () => payload,
   } as Response);
   vi.stubGlobal("fetch", fetchMock);

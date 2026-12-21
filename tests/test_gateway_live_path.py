@@ -252,6 +252,32 @@ class SharedGatewayMatrixTests(unittest.TestCase):
                 self.assertTrue(second.tool_result.idempotency_replayed)
                 self.assertEqual(driver.calls, 1)
 
+    def test_idempotency_key_conflict_rejects_changed_payload(self) -> None:
+        """H3 / CCG-REQ-041 / ACC-16 on BOTH drivers: the same key bound to a
+        changed payload is rejected before tool execution and audited."""
+        for driver in self.drivers():
+            with self.subTest(driver=driver.name):
+                driver.activate("v1")
+                first = driver.gateway.invoke(
+                    _request(key="idem-conflict", parameters={"algorithm": "AES256"})
+                )
+                conflict = driver.gateway.invoke(
+                    _request(key="idem-conflict", parameters={"algorithm": "aws:kms"})
+                )
+                self.assertEqual(first.tool_result.outcome, ToolOutcome.APPLIED)
+                self.assertEqual(conflict.tool_result.outcome, ToolOutcome.FAILED)
+                self.assertFalse(conflict.tool_result.idempotency_replayed)
+                self.assertEqual(driver.calls, 1)
+                conflict_events = [
+                    e for e in driver.audit.events
+                    if e.event_type == "remediation.idempotency_conflict"
+                ]
+                self.assertEqual(len(conflict_events), 1)
+                self.assertEqual(conflict_events[0].outcome, "REJECTED")
+                self.assertEqual(
+                    conflict_events[0].details["error_type"], "idempotency_key_conflict"
+                )
+
     def test_decision_evidence_completeness(self) -> None:
         for driver in self.drivers():
             with self.subTest(driver=driver.name):
@@ -346,6 +372,62 @@ class EmulatorSpecificTests(unittest.TestCase):
         with self.assertRaises(AmbiguousDecisionError):
             client.invoke(_request())
         self.assertEqual(counter["n"], 0)
+
+
+class _StubTransport:
+    """Returns a fixed GatewayResponse; used to probe client fail-closed rules."""
+
+    def __init__(self, **overrides: object) -> None:
+        from ccg.gateway import GatewayResponse
+
+        fields: dict[str, object] = {
+            "decision": Decision.ALLOW,
+            "determining_policy_ids": ("permit-s3_encryption_enablement",),
+            "policy_set_version": "v1",
+            "enforcement_mode": GatewayEnforcementMode.ENFORCE,
+            "gateway_request_id": "gw-1",
+            "reason": "stub",
+            "action_id": to_cedar_action_id("s3_encryption_enablement"),
+        }
+        fields.update(overrides)
+        self._response = GatewayResponse(**fields)  # type: ignore[arg-type]
+
+    def authorize(self, request: RemediationRequest):
+        return self._response
+
+
+class AmbiguousAllowRefusalTests(unittest.TestCase):
+    """CCG-REQ-008/010/011/020: the client refuses untrustworthy ALLOWs."""
+
+    def _assert_refused(self, **overrides: object) -> None:
+        client = AgentCoreGatewayClient(_StubTransport(**overrides), RecordingAuditSink())
+        counter = {"n": 0}
+        client.register("s3_encryption_enablement", _make_counting_tool(counter))
+        with self.assertRaises(AmbiguousDecisionError):
+            client.invoke(_request())
+        self.assertEqual(counter["n"], 0)
+
+    def test_valid_stub_allow_is_executed(self) -> None:
+        client = AgentCoreGatewayClient(_StubTransport(), RecordingAuditSink())
+        counter = {"n": 0}
+        client.register("s3_encryption_enablement", _make_counting_tool(counter))
+        result = client.invoke(_request())
+        self.assertEqual(result.decision.decision, Decision.ALLOW)
+        self.assertEqual(counter["n"], 1)
+
+    def test_allow_under_log_only_refused(self) -> None:
+        self._assert_refused(enforcement_mode=GatewayEnforcementMode.LOG_ONLY)
+
+    def test_allow_for_different_action_refused(self) -> None:
+        self._assert_refused(action_id=to_cedar_action_id("security_group_correction"))
+
+    def test_allow_with_forbid_policy_id_refused(self) -> None:
+        from ccg.authz import FORBID_RULES
+
+        forbid_id = FORBID_RULES[0].policy_id
+        self._assert_refused(
+            determining_policy_ids=("permit-s3_encryption_enablement", forbid_id)
+        )
 
 
 class SkeletonFailClosedTests(unittest.TestCase):

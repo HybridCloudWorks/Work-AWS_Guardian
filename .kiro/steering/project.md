@@ -11,10 +11,12 @@ This project has three pieces, and each one uses a specific technology. Please
 stick to these so everything stays consistent:
 
 - **The agents** (the background logic that does the compliance checks) are
-  written in **Python, version 3.14**. "Agents" here just means small programs
-  that run on their own to inspect things. Use 3.14 specifically — not an older
-  or newer version — because the rest of the tooling is set up for it.
-  ([Python 3.14 docs](https://docs.python.org/3.14/))
+  written in **Python 3.15**, and only the latest stable Python line is
+  supported. "Agents" here just means small programs that run on their own to
+  inspect things. Use the current 3.15.x release — not 3.14, 3.13, or any older
+  3.x version — and do not reintroduce an older floor anywhere (packaging,
+  lint config, CI, or Lambda runtime identifiers); CI fails such a change.
+  ([Python 3.15 docs](https://docs.python.org/3.15/))
 - **The console** (the web page an admin looks at) is written in
   **TypeScript** using the **Next.js** framework. TypeScript is JavaScript with
   type-checking added so mistakes get caught early; Next.js is a popular

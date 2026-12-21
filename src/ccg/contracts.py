@@ -18,10 +18,12 @@ informational; callers still need to invoke ``audit.redact_details`` on the
 
 from __future__ import annotations
 
+from collections.abc import Mapping as AbcMapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 import json
+from types import MappingProxyType
 from typing import Mapping, TypeAlias
 
 JsonValue: TypeAlias = (
@@ -105,6 +107,26 @@ def _jsonable(value: object) -> JsonValue:
     raise TypeError(f"Unsupported JSON value: {type(value).__name__}")
 
 
+def _freeze(value: object) -> object:
+    """Recursively convert a JSON-shaped value into an immutable structure.
+
+    Dicts become ``MappingProxyType`` over freshly built frozen dicts and lists
+    become tuples, so a constructed contract cannot be silently mutated after
+    construction (review finding M3 / CCG-REQ-043). Callers keep reading through
+    the ``Mapping``/sequence interfaces; serialization handles both proxy
+    mappings and tuples.
+    """
+    if isinstance(value, AbcMapping):
+        return MappingProxyType({str(key): _freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _freeze_optional(value: object) -> object:
+    return None if value is None else _freeze(value)
+
+
 class JsonContract:
     def to_record(self) -> dict[str, JsonValue]:
         record = _jsonable(self)
@@ -130,7 +152,7 @@ class TargetRef(JsonContract):
             raise ValueError("target tags must have non-empty string keys")
         if any(not isinstance(value, str) for value in normalized.values()):
             raise ValueError("target tag values must be strings")
-        object.__setattr__(self, "tags", normalized)
+        object.__setattr__(self, "tags", _freeze(normalized))
 
     @property
     def is_demo(self) -> bool:
@@ -157,7 +179,7 @@ class RemediationRequest(JsonContract):
             object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
         if self.expected_finding_version is not None and self.expected_finding_version < 0:
             raise ValueError("expected_finding_version must be non-negative")
-        object.__setattr__(self, "parameters", dict(self.parameters))
+        object.__setattr__(self, "parameters", _freeze(dict(self.parameters)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +207,7 @@ class RemediationCommand(JsonContract):
             object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
         if self.expected_finding_version is not None and self.expected_finding_version < 0:
             raise ValueError("expected_finding_version must be non-negative")
-        object.__setattr__(self, "parameters", dict(self.parameters))
+        object.__setattr__(self, "parameters", _freeze(dict(self.parameters)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,7 +251,7 @@ class ToolResult(JsonContract):
     def __post_init__(self) -> None:
         for field_name in ("tool", "target_arn", "message"):
             object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
-        object.__setattr__(self, "details", dict(self.details or {}))
+        object.__setattr__(self, "details", _freeze(dict(self.details or {})))
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,7 +298,7 @@ class AuditEvent(JsonContract):
         for field_name in ("event_id", "event_type", "actor", "request_id", "correlation_id", "outcome"):
             object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
         object.__setattr__(self, "occurred_at", _require_aware(self.occurred_at, "occurred_at"))
-        object.__setattr__(self, "details", dict(self.details))
+        object.__setattr__(self, "details", _freeze(dict(self.details)))
 
 
 # Sensitive top-level field names in AuditEvent.details that must be redacted
@@ -288,7 +310,6 @@ AUDIT_REDACTED_FIELDS: frozenset[str] = frozenset(
         "secret",
         "token",
         "authorization",
-        "accesskey",
         "credential",
         "privatekey",
         "cookie",
@@ -296,6 +317,10 @@ AUDIT_REDACTED_FIELDS: frozenset[str] = frozenset(
         "transcript",
     }
 )
+# Note (M7): "accesskey" is deliberately NOT a blanket redaction part. An
+# ``AccessKeyId`` is a non-secret identifier that operators legitimately need in
+# evidence; the secret halves (``SecretAccessKey``, session tokens) are still
+# redacted via the "secret"/"token" parts below and in ``audit.redact_details``.
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,7 +341,7 @@ class DiscoverySignal(JsonContract):
             object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
         object.__setattr__(self, "detected_at", _require_aware(self.detected_at, "detected_at"))
         object.__setattr__(self, "evidence_refs", tuple(self.evidence_refs))
-        object.__setattr__(self, "attributes", dict(self.attributes))
+        object.__setattr__(self, "attributes", _freeze(dict(self.attributes)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,7 +390,7 @@ class Finding(JsonContract):
         if self.revision < 0:
             raise ValueError("revision must be non-negative")
         object.__setattr__(self, "evidence_refs", tuple(self.evidence_refs))
-        object.__setattr__(self, "accepted_risk", dict(self.accepted_risk or {}))
+        object.__setattr__(self, "accepted_risk", _freeze_optional(self.accepted_risk))
 
     # --- flat-field aliases for design §4.1 convenience ---
 
@@ -433,6 +458,10 @@ class DiscoveryRun(JsonContract):
             raise ValueError("discovery counts must be non-negative")
         object.__setattr__(self, "failures", tuple(self.failures))
         object.__setattr__(self, "source_results", tuple(self.source_results))
+        # A run with any source failure is partial by definition; derive it so a
+        # caller can never hand reconciliation a "completed" run that actually
+        # failed a source (CCG-REQ-042 evidence binding).
+        object.__setattr__(self, "partial", bool(self.partial) or bool(self.failures))
 
 
 @dataclass(frozen=True, slots=True)
@@ -549,7 +578,7 @@ class DecisionEvidence(JsonContract):
         ):
             object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
         object.__setattr__(self, "created_at", _require_aware(self.created_at, "created_at"))
-        object.__setattr__(self, "principal_attributes", dict(self.principal_attributes))
+        object.__setattr__(self, "principal_attributes", _freeze(dict(self.principal_attributes)))
         object.__setattr__(self, "determining_policy_ids", tuple(self.determining_policy_ids))
         object.__setattr__(self, "validation_errors", tuple(self.validation_errors))
 
@@ -655,4 +684,4 @@ class ErrorDetail(JsonContract):
     def __post_init__(self) -> None:
         for field_name in ("message", "correlation_id", "request_id"):
             object.__setattr__(self, field_name, _require_text(getattr(self, field_name), field_name))
-        object.__setattr__(self, "field_errors", dict(self.field_errors))
+        object.__setattr__(self, "field_errors", _freeze(dict(self.field_errors)))

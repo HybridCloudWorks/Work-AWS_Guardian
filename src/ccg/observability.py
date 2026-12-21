@@ -38,6 +38,7 @@ class Metric(StrEnum):
     TOOL_APPLIED = "ccg.tool.applied"
     TOOL_NOOP = "ccg.tool.noop"
     TOOL_FAILED = "ccg.tool.failed"
+    TOOL_IDEMPOTENCY_CONFLICT = "ccg.tool.idempotency_conflict"
 
     VOICE_SESSION = "ccg.voice.session"
     VOICE_ERROR = "ccg.voice.error"

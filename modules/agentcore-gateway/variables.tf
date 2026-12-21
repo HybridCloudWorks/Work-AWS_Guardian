@@ -8,6 +8,17 @@ variable "assume_role_policy_json" {
   type        = string
 }
 
+variable "gateway_arn_for_trust" {
+  description = "Optional bedrock-agentcore Gateway ARN. When null (default) the trust policy is unchanged. When set, aws:SourceAccount (current account) and aws:SourceArn conditions are added to the Gateway assume-role trust policy (confused-deputy protection). Supply only after the real gateway ARN is known (live-gated, issue #75)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.gateway_arn_for_trust == null || can(regex("^arn:aws[a-z-]*:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:gateway/[A-Za-z0-9-]+$", var.gateway_arn_for_trust))
+    error_message = "gateway_arn_for_trust must be null or a bedrock-agentcore gateway ARN (arn:aws:bedrock-agentcore:<region>:<12-digit-account>:gateway/<id>)."
+  }
+}
+
 variable "execution_policy_json" {
   description = "Permission policy JSON for the Gateway execution role."
   type        = string

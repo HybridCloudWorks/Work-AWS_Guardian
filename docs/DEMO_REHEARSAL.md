@@ -44,7 +44,7 @@ allow path *and* the safe no-op path.
 | 3 | "An admin activates the versioned permit set through the audited control plane." | `change_policy_state` → **ACTIVATED**, effective version `v1`; intent + result audit events. |
 | 4 | "Now I repeat the same request — it's allowed, and the tool applies exactly once." | Gateway returns **ALLOW**; the APPLIED tools mutate once, the NOOP tools change nothing. |
 | 5 | "If I replay the request, nothing happens again — it's idempotent." | Same idempotency key → `idempotency_replayed=True`, no second mutation. |
-| 6 | "Discovery runs again, the drift is gone, so the findings reconcile to RESOLVED." | Clean discovery read → `confirm_from_discovery` → **RESOLVED** per finding. |
+| 6 | "Discovery runs again, the drift is gone, so the findings reconcile to RESOLVED." | Clean, **completed, non-partial** discovery run → `confirm_from_discovery(run=...)` → **RESOLVED** per finding; the run's ID/correlation is recorded in the resolution audit event. |
 | 7 | "Here's the collected decision and audit evidence, plus the operational metrics." | Structured report: per-scenario evidence, ordered audit trail, metric counts. |
 | 8 | "Optionally, a read-only voice briefing — and I can barge in over it at any time." | `ReadOnlyVoiceAdapter` (flag on + consent) summarizes; a barge-in sets `interrupted=True`. Voice has no Gateway/tool access. |
 

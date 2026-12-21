@@ -50,17 +50,63 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit" {
       days = var.audit_expiration_days
     }
 
+    # Current versions expire after audit_expiration_days (S3 adds a delete
+    # marker); the displaced version is then removed 1 day later, so total
+    # retention is audit_expiration_days + 1 day rather than roughly double.
     noncurrent_version_expiration {
-      noncurrent_days = var.audit_expiration_days
+      noncurrent_days = 1
     }
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 7
     }
   }
+
+  # Remove delete markers left with no remaining versions. This needs its own
+  # rule: expired_object_delete_marker cannot be combined with "days" in the
+  # same expiration block.
+  rule {
+    id     = "cleanup-expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
 }
 
+data "aws_caller_identity" "current" {}
+
 data "aws_iam_policy_document" "bucket" {
+  # S3 server access log delivery. Scoped to the log/ prefix and to this bucket
+  # in this account so the logging service cannot be used as a confused deputy.
+  statement {
+    sid    = "AllowS3ServerAccessLogDelivery"
+    effect = "Allow"
+
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.audit.arn}/log/*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["logging.s3.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_s3_bucket.audit.arn]
+    }
+  }
+
   # Encryption in transit: reject any request not using TLS.
   statement {
     sid    = "DenyInsecureTransport"
@@ -102,14 +148,26 @@ data "aws_iam_policy_document" "bucket" {
       variable = "s3:x-amz-server-side-encryption"
       values   = ["true"]
     }
+
+    # Exempt the S3 log delivery service, which does not send the SSE header
+    # (the bucket default SSE applies to its writes). Negated operators such as
+    # StringNotEquals also evaluate true when the key is absent, so every other
+    # principal (no aws:PrincipalServiceName) remains subject to this deny.
+    condition {
+      test     = "StringNotEquals"
+      variable = "aws:PrincipalServiceName"
+      values   = ["logging.s3.amazonaws.com"]
+    }
   }
 
   # Pin the SSE algorithm. The statement above forbids a write with no SSE
   # header; this one forbids a write that supplies a header with any value
   # other than AES256 (e.g. an attempt to switch to aws:kms). Together they
   # force every write to use exactly the bucket default (AES256, AWS-managed
-  # keys per ADR 0003). StringNotEquals only matches when the key is present,
-  # so a header-absent write is caught by DenyUnencryptedObjectUploads above.
+  # keys per ADR 0003). A negated operator such as StringNotEquals also
+  # evaluates true when the key is absent, so this statement alone would deny a
+  # header-absent write too; DenyUnencryptedObjectUploads above states that
+  # case explicitly.
   statement {
     sid    = "DenyNonAes256ObjectUploads"
     effect = "Deny"
@@ -127,6 +185,13 @@ data "aws_iam_policy_document" "bucket" {
       variable = "s3:x-amz-server-side-encryption"
       values   = ["AES256"]
     }
+
+    # Exempt the S3 log delivery service (see DenyUnencryptedObjectUploads).
+    condition {
+      test     = "StringNotEquals"
+      variable = "aws:PrincipalServiceName"
+      values   = ["logging.s3.amazonaws.com"]
+    }
   }
 }
 
@@ -142,11 +207,15 @@ resource "aws_s3_bucket_policy" "audit" {
 # log/ objects on the same 30-day schedule as the rest of the bucket, so the
 # access logs do not accumulate cost. The access-log delivery writes do not
 # carry the client SSE header, so BucketOwnerEnforced + bucket-default SSE
-# (AES256) cover them while the PutObject deny statements only gate client
-# uploads. Flip enable_access_logging off for teardown or if a reviewer
+# (AES256) cover them; the PutObject deny statements exempt the logging
+# service principal and AllowS3ServerAccessLogDelivery permits only its writes
+# to log/. Flip enable_access_logging off for teardown or if a reviewer
 # prefers a separate feature-flagged log bucket.
 resource "aws_s3_bucket_logging" "audit" {
   count = var.enable_access_logging ? 1 : 0
+
+  # The delivery allow must exist before S3 validates the logging target.
+  depends_on = [aws_s3_bucket_policy.audit]
 
   bucket        = aws_s3_bucket.audit.id
   target_bucket = aws_s3_bucket.audit.id

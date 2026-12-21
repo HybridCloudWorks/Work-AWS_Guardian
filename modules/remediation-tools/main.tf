@@ -42,7 +42,7 @@ resource "aws_lambda_function" "sg_correction" {
   function_name = "${var.name_prefix}-tool-sg-correction"
   description   = "CCG: correct one approved sandbox SG ingress rule. Idempotent; rejects global-open ingress."
 
-  runtime          = "python3.14"
+  runtime          = "python3.15"
   handler          = "ccg.tools.sg_correction_handler"
   role             = var.tool_execution_role_arn
   filename         = local.lambda_package
@@ -72,7 +72,7 @@ resource "aws_lambda_function" "s3_encryption" {
   function_name = "${var.name_prefix}-tool-s3-encryption"
   description   = "CCG: enable approved SSE on an eligible sandbox bucket. Idempotent; never makes bucket public."
 
-  runtime          = "python3.14"
+  runtime          = "python3.15"
   handler          = "ccg.tools.s3_encryption_handler"
   role             = var.tool_execution_role_arn
   filename         = local.lambda_package
@@ -102,7 +102,7 @@ resource "aws_lambda_function" "tagging" {
   function_name = "${var.name_prefix}-tool-tagging"
   description   = "CCG: add/correct approved compliance tags on an eligible target. Never writes Environment=prod."
 
-  runtime          = "python3.14"
+  runtime          = "python3.15"
   handler          = "ccg.tools.tagging_handler"
   role             = var.tool_execution_role_arn
   filename         = local.lambda_package
@@ -132,7 +132,7 @@ resource "aws_lambda_function" "key_rotation" {
   function_name = "${var.name_prefix}-tool-key-rotation"
   description   = "CCG: rotate a specifically approved sandbox access key. Secret material never returned in logs or response."
 
-  runtime          = "python3.14"
+  runtime          = "python3.15"
   handler          = "ccg.tools.key_rotation_handler"
   role             = var.tool_execution_role_arn
   filename         = local.lambda_package

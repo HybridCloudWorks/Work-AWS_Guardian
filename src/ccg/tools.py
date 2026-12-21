@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .authz import normalize_cidr
 from .contracts import JsonValue, RemediationRequest, TargetRef, ToolOutcome, ToolResult
 
 TOOL_SECURITY_GROUP = "security_group_correction"
@@ -39,7 +40,32 @@ REGISTERED_TOOLS = frozenset(
     {TOOL_SECURITY_GROUP, TOOL_S3_ENCRYPTION, TOOL_TAGGING, TOOL_ACCESS_KEY_ROTATION}
 )
 
-_FORBIDDEN_CIDRS = frozenset({"0.0.0.0/0", "::/0"})
+#: Minimum accepted prefix length for a proposed ingress CIDR. Networks with a
+#: shorter prefix (broader address space) are rejected, which also refuses
+#: global-open (/0) and "split halves" such as 0.0.0.0/1 + 128.0.0.0/1.
+#: IPv4: /8. IPv6: /32 (the smallest typical provider allocation).
+MIN_INGRESS_PREFIX_V4 = 8
+MIN_INGRESS_PREFIX_V6 = 32
+
+
+def _validate_ingress_cidr(value: str) -> str:
+    """Return the canonical form of ``value`` or raise ``ToolInputError``.
+
+    Uses ``authz.normalize_cidr`` (strict parsing, whitespace stripped), so
+    unparseable input and host bits set are rejected. Prefix 0 is reported as
+    global-open ingress; prefixes shorter than ``MIN_INGRESS_PREFIX_V4`` /
+    ``MIN_INGRESS_PREFIX_V6`` are rejected as too broad.
+    """
+    try:
+        network = normalize_cidr(value)
+    except ValueError as exc:
+        raise ToolInputError("proposed_cidr must be a valid CIDR block with no host bits set") from exc
+    if network.prefixlen == 0:
+        raise ToolInputError("proposed CIDR would create global-open ingress")
+    minimum = MIN_INGRESS_PREFIX_V4 if network.version == 4 else MIN_INGRESS_PREFIX_V6
+    if network.prefixlen < minimum:
+        raise ToolInputError(f"proposed CIDR is too broad; minimum prefix length is /{minimum}")
+    return str(network)
 
 
 class ToolInputError(ValueError):
@@ -137,12 +163,12 @@ def security_group_correction(request: RemediationRequest, effector: Effector) -
     proposed_cidr = _require_str(params, "proposed_cidr")
     current_cidr = params.get("current_cidr")
 
-    if proposed_cidr in _FORBIDDEN_CIDRS:
-        raise ToolInputError("proposed CIDR would create global-open ingress")
     if "/" not in proposed_cidr:
         raise ToolInputError("proposed_cidr must be a CIDR block")
+    proposed_raw = proposed_cidr
+    proposed_cidr = _validate_ingress_cidr(proposed_cidr)
 
-    if current_cidr == proposed_cidr:
+    if current_cidr in (proposed_raw, proposed_cidr):
         return _noop(request.tool, request.target, "ingress rule already compliant", {"rule_id": rule_id})
 
     effector.apply(
@@ -277,9 +303,17 @@ def _request_from_event(event: Mapping[str, JsonValue]) -> RemediationRequest:
     (the API resolves it from the finding); the handler never trusts a
     caller-supplied target beyond this boundary and re-checks its safety tags.
     """
-    target = event.get("target", {})
+    if "target" not in event:
+        raise ToolInputError("event.target is required")
+    target = event["target"]
     if not isinstance(target, Mapping):
         raise ToolInputError("event.target must be an object")
+    tags = target.get("tags", {})
+    if not isinstance(tags, Mapping):
+        raise ToolInputError("event.target.tags must be an object")
+    parameters = event.get("parameters", {})
+    if not isinstance(parameters, Mapping):
+        raise ToolInputError("event.parameters must be an object")
     return RemediationRequest(
         request_id=str(event.get("request_id", "")),
         correlation_id=str(event.get("correlation_id", "")),
@@ -288,9 +322,9 @@ def _request_from_event(event: Mapping[str, JsonValue]) -> RemediationRequest:
         target=TargetRef(
             arn=str(target.get("arn", "")),
             resource_type=str(target.get("resource_type", "")),
-            tags={str(k): str(v) for k, v in dict(target.get("tags", {})).items()},
+            tags={str(k): str(v) for k, v in tags.items()},
         ),
-        parameters=dict(event.get("parameters", {})),  # type: ignore[arg-type]
+        parameters=dict(parameters),  # type: ignore[arg-type]
         idempotency_key=str(event.get("idempotency_key", "")),
     )
 
@@ -300,11 +334,17 @@ def _run_tool_handler(tool_fn: Callable[..., ToolResult], event, _context) -> di
     try:
         request = _request_from_event(event if isinstance(event, Mapping) else {})
         result = tool_fn(request, DryRunEffector())
-    except (ToolInputError, ValueError) as exc:
-        # ToolInputError: bad parameters. ValueError: malformed event envelope
-        # (e.g. contract validation in RemediationRequest/TargetRef). Both must
-        # become a safe FAILED result, never an unhandled Lambda crash.
-        return {"outcome": ToolOutcome.FAILED.value, "message": str(exc), "changed": False}
+    except (ToolInputError, ValueError, TypeError) as exc:
+        # ToolInputError: bad parameters or envelope shape. ValueError/TypeError:
+        # malformed event envelope (e.g. contract validation in
+        # RemediationRequest/TargetRef). All must become a safe FAILED result,
+        # never an unhandled Lambda crash.
+        return {
+            "outcome": ToolOutcome.FAILED.value,
+            "message": str(exc),
+            "changed": False,
+            "error": "input_validation",
+        }
     return result.to_record()
 
 

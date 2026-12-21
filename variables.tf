@@ -36,6 +36,11 @@ variable "environment" {
     condition     = can(regex("^[A-Za-z0-9_-]{2,20}$", var.environment))
     error_message = "environment must be 2-20 alphanumeric/underscore/hyphen characters."
   }
+
+  validation {
+    condition     = lower(var.environment) != "prod"
+    error_message = "environment must not be prod (case-insensitive). CCG is a sandbox POC: resources tagged Environment=prod are denied by the Cedar boundary and the deploy role cannot manage them, so a prod deployment would strand its own resources. Use sandbox, dev or staging."
+  }
 }
 
 variable "audit_expiration_days" {
@@ -92,7 +97,7 @@ variable "enable_identity_roles" {
 }
 
 variable "enable_discovery" {
-  description = "Deploy the EventBridge schedule and Python 3.14 discovery Lambda. Set true only after gate-0.2 discovery role and read-only source permissions are confirmed."
+  description = "Deploy the EventBridge schedule and Python 3.15 discovery Lambda. Set true only after gate-0.2 discovery role and read-only source permissions are confirmed."
   type        = bool
   default     = false
 }

@@ -95,7 +95,7 @@ module "identity" {
   enable_roles               = var.enable_identity_roles
 }
 
-# EventBridge schedule + Python 3.14 discovery Lambda.
+# EventBridge schedule + Python 3.15 discovery Lambda.
 # Gate: gate-0.2 discovery role + read-only source permissions confirmed.
 module "discovery" {
   source              = "./modules/discovery"

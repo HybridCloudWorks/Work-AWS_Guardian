@@ -24,5 +24,18 @@ out/
 # Operator-owned Terraform backend (never commit; see backend.tf.example)
 backend.tf
 
+# Keys, crash logs, and local Terraform overrides/credentials (never commit)
+*.pem
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.auto.tfvars
+*.auto.tfvars.json
+.terraformrc
+terraform.rc
+
 # Lambda build artifacts (reproducible; built by scripts/build_lambda_package.py)
 dist/

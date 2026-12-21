@@ -1,8 +1,9 @@
 # Test Traceability Matrix
 
-Maps EARS requirements (`requirements.md` §4) and acceptance scenarios (§5) to
+Maps EARS requirements (`requirements.md` §Requirements) and acceptance scenarios (§Acceptance scenarios) to
 the tests that cover them. Everything is proven **offline** (behind test doubles
-and a faithful AgentCore transport emulator, Python 3.14) plus credential-free
+and a faithful AgentCore transport emulator, Python 3.15 — latest stable line
+only, ADR-0008) plus credential-free
 Terraform and console checks. No test makes a live AWS call.
 
 "Gated on 0.2" means the offline behavior is proven but the live-AWS path (real
@@ -10,10 +11,12 @@ Gateway schema, boto3 transports, Cognito, Terraform-applied sandbox) still
 requires the sandbox account; "gated on 0.3" is the equivalent for live Nova
 Sonic voice.
 
-**Last updated:** 2026-10-01 · Suite: **346 Python tests** (+143 subtests)
-passing (`PYTHONPATH=src python -m pytest tests/`), **15 Terraform tests**
-passing across 4 `*.tftest.hcl` files (`terraform test`), **14 console tests**
-passing (`cd console && npm test`).
+**Last updated:** 2026-12-21 · Suite: run `PYTHONPATH=src python -m pytest tests/` for
+the live count (the Phase 7 hardening tests added 2026-12-21 extend the prior
+offline suite of **346 Python tests** (+143 subtests)); **15 Terraform tests**
+across 4 `*.tftest.hcl` files (`terraform test`); **14 console tests**
+(`cd console && npm test`). This file, not the README, is the single source of
+truth for test counts and coverage claims.
 
 ## Faithful-transport (FT) legend
 
@@ -54,8 +57,13 @@ only (its live binding is gated on 0.2 or 0.3).
 | CCG-REQ-022 S3 encryption | `test_tools::S3EncryptionTests` | | no-op if already encrypted |
 | CCG-REQ-023 Compliant tagging | `test_tools::TaggingTests`; `tests/iam_negative_permissions.tftest.hcl` (N3) | | never sets prod; IAM denies prod-tagged targets |
 | CCG-REQ-024 Access-key rotation | `test_tools::AccessKeyRotationTests` | | dry-run default, no secret material |
-| CCG-REQ-025 Idempotency | `test_gateway::test_repeated_idempotency_key...`, `test_reconcile`, `test_gateway_live_path::test_idempotent_replay_no_double_execution` | ✅ | no second mutation on replay |
+| CCG-REQ-025 Idempotency | `test_gateway::test_repeated_idempotency_key...`/`IdempotencyConflictTests`/`FailedExecutionCacheTests`, `test_reconcile`, `test_gateway_live_path::test_idempotent_replay_no_double_execution`/`test_idempotency_key_conflict_rejects_changed_payload`, `test_metric_emission` (replay + conflict + retry metrics) | ✅ | payload-bound keys: changed payload rejected, failures never cached (H3) |
 | CCG-REQ-026 Tool failure | `test_reconcile::test_failed_outcome_never_resolves...` | | no false compliance |
+| CCG-REQ-041 Payload-bound idempotency | `test_gateway`/`test_gateway_live_path` conflict + failed-not-cached tests; `test_metric_emission` conflict metric | ✅ | key/payload conflict rejected before execution and audited (H3) |
+| CCG-REQ-042 Evidence-bound resolution | `test_reconcile` evidence-binding tests (missing/partial/mismatched run references rejected + audited; resolved event carries run ID/correlation); `test_demo`/`test_demo_rehearsal` pass the confirming run | | confirmation bound to completed, non-partial run (M1) |
+| CCG-REQ-043 Contract immutability | `test_contracts::ContractImmutabilityTests` | | nested mappings deep-frozen; deterministic serialization preserved (M3) |
+| CCG-REQ-044 Sensitive outputs | `outputs.tf` (`sensitive = true` on the four policy-JSON outputs); plan-rendering check is part of the reviewed HCP plan flow | | policy JSON no longer renders in plaintext output (L5) |
+| CCG-REQ-045 Latest Python runtime | CI guard step (Assert Python 3.15 latest-only runtime baseline); `pyproject.toml`/`ruff.toml`/CI pins; `tests/test_gate02_preflight.py` runtime assertions | | earlier 3.x floors fail CI (ADR-0008) |
 | CCG-REQ-027 Authenticated console | `test_api_authorization` (read endpoints), `test_api_control_plane::JwtPrincipalResolverTests`/`HttpAdapterCognitoTests` | | Cognito JWT resolver proven offline; live user pool gated on 0.2 |
 | CCG-REQ-028 Server-side authorization | `test_api_authorization`, `test_api_control_plane::HttpAdapterCognitoTests` (401/403 on missing/invalid token) | | not client-state driven |
 | CCG-REQ-029 Admin control | `test_policy_api_voice::test_non_admin_cannot_activate`, `test_activation_control_plane::NonAdminCannotActivateTests` | ✅ | versioned activation; UI reflects server-confirmed state only |
@@ -64,7 +72,7 @@ only (its live binding is gated on 0.2 or 0.3).
 | CCG-REQ-032 Voice disabled default | `test_voice::VoiceDisabledTests`, `VoiceConsentTests` | | off by default; consent required; no stream/mic |
 | CCG-REQ-033 Voice fallback | `test_voice::VoiceUnavailableTests` | | adapter/mock failure path, no raise; live Nova Sonic gated on 0.3 |
 | CCG-REQ-034 Structured logging | `test_audit`, `test_discovery_audit`, `test_seed::test_correlation_id_present_in_structured_log` | | correlation/request/timestamp fields |
-| CCG-REQ-035 Sensitive data | `test_audit::RedactionTests`, `test_voice::VoiceRedactionTests`/`VoiceNoRawAudioTests`, `test_tools::test_no_secret_material...` | | secrets/tokens/raw audio excluded |
+| CCG-REQ-035 Sensitive data | `test_audit::RedactionTests` (incl. AccessKeyId-preserved / SecretAccessKey-redacted, list recursion with parent-key context, PEM/JWT text patterns), `test_voice::VoiceRedactionTests`/`VoiceNoRawAudioTests`, `test_tools::test_no_secret_material...` | | secrets/tokens/raw audio excluded; AccessKeyId kept as non-secret identifier |
 | CCG-REQ-036 Audit retention | `test_persistence::RetentionAndSerializationTests`; `tests/storage_retention.tftest.hcl` (S1-S3 30d S3, C1 7d CW), `tests/terraform/storage_retention.md` (V1-V3) | | 30d S3 / 7d CW enforced in Terraform |
 | CCG-REQ-037 Operational alarms | `test_observability`; `tests/discovery_runtime.tftest.hcl` (DR11-DR12, DR14 real CloudWatch alarms) | | metric catalog + real failure alarms |
 | CCG-REQ-038 Cost boundary | `tests/discovery_runtime.tftest.hcl` (DR3-DR6, DR15 serverless/no-NAT/bounded), `tests/storage_retention.tftest.hcl` (D1 on-demand DynamoDB), `tests/iam_negative_permissions.tftest.hcl` | | serverless-only, validated var constraints |
@@ -89,7 +97,10 @@ only (its live binding is gated on 0.2 or 0.3).
 | ACC-12 voice off | `test_policy_api_voice::test_voice_is_disabled_by_default...`, `test_voice::VoiceDisabledTests` | |
 | ACC-13 voice read-only + interrupt | `test_voice::test_acc13_enabled_with_consent_streams_summary`, `test_acc13_interruption_sets_flag_and_session_continues`, `test_acc13_no_mutation_capability_exposed` | |
 | ACC-14 uncertain tool stays unresolved | `test_reconcile::test_failed_outcome_never_resolves...` | |
-| ACC-15 CI validates, no apply | `.github/workflows/ci.yml` | |
+| ACC-15 CI validates, no apply | `.github/workflows/ci.yml` | | runtime-baseline guard included |
+| ACC-16 key conflict rejected | `test_gateway::IdempotencyConflictTests`, `test_gateway_live_path::test_idempotency_key_conflict_rejects_changed_payload` | ✅ | |
+| ACC-17 reference-less confirmation rejected | `test_reconcile` evidence-binding tests | | |
+| ACC-18 older 3.x floor rejected | CI guard step in `.github/workflows/ci.yml` | | |
 
 ACC-13 is now **fully covered** offline (read-only streaming summary, barge-in
 interrupt handling, and the structural no-mutation-path guarantee all have
@@ -118,8 +129,8 @@ tests keep that chain complete and ordered. See `tests/README.md` for details.
 
 ## Coverage completeness
 
-Every requirement **CCG-REQ-001..040** and every acceptance scenario
-**ACC-01..15** has at least one covering test above. No item is unmapped. The
+Every requirement **CCG-REQ-001..045** and every acceptance scenario
+**ACC-01..18** has at least one covering test above. No item is unmapped. The
 only coverage that remains behind an implementation gate (and is explicitly
 noted inline) is the *live-AWS binding* of otherwise-proven behavior:
 

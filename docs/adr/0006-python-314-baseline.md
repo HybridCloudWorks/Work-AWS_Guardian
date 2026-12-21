@@ -1,6 +1,6 @@
 # ADR 0006 — Python 3.14 runtime baseline
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0008](0008-python-315-latest-only-baseline.md) (2026-12-21)
 **Date:** 2026-09-18
 
 ## Context

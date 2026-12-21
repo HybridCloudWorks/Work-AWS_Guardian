@@ -1,6 +1,6 @@
 # `discovery` module
 
-Provisions the EventBridge Scheduler schedule, the Python 3.14 discovery
+Provisions the EventBridge Scheduler schedule, the Python 3.15 discovery
 Lambda, and the failure-handling signals (dead-letter queue + CloudWatch
 alarms) for the Continuous Compliance Guardian POC.
 

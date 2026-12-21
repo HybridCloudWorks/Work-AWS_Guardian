@@ -1,11 +1,11 @@
 output "user_pool_id" {
   description = "Cognito user pool ID (null while enable_console = false)."
-  value       = try(aws_cognito_user_pool.poc.id, null)
+  value       = one(aws_cognito_user_pool.poc[*].id)
 }
 
 output "user_pool_arn" {
   description = "Cognito user pool ARN (null while enable_console = false)."
-  value       = try(aws_cognito_user_pool.poc.arn, null)
+  value       = one(aws_cognito_user_pool.poc[*].arn)
 }
 
 output "api_lambda_arn" {

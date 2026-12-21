@@ -14,11 +14,38 @@
 # prefix for the policy engine. The gateway and IAM role keep the hyphens.
 locals {
   agentcore_name_prefix = replace(var.name_prefix, "-", "_")
+
+  # Confused-deputy hardening (CCG-REQ-044 / CCG-REQ-039). When
+  # gateway_arn_for_trust is null (default) the trust policy is passed through
+  # byte-for-byte, so nothing changes before the real gateway ARN is known.
+  # When set, aws:SourceAccount and aws:SourceArn conditions are merged into
+  # every statement of the supplied trust policy.
+  trust_policy_doc = var.gateway_arn_for_trust == null ? null : jsondecode(var.assume_role_policy_json)
+
+  assume_role_policy = var.gateway_arn_for_trust == null ? var.assume_role_policy_json : jsonencode(merge(
+    local.trust_policy_doc,
+    {
+      Statement = [
+        for s in local.trust_policy_doc.Statement : merge(s, {
+          Condition = merge(try(s.Condition, {}), {
+            StringEquals = merge(try(s.Condition.StringEquals, {}), {
+              "aws:SourceAccount" = data.aws_caller_identity.current.account_id
+            })
+            ArnLike = merge(try(s.Condition.ArnLike, {}), {
+              "aws:SourceArn" = var.gateway_arn_for_trust
+            })
+          })
+        })
+      ]
+    }
+  ))
 }
+
+data "aws_caller_identity" "current" {}
 
 resource "aws_iam_role" "gateway_execution" {
   name               = "${var.name_prefix}-gateway-exec"
-  assume_role_policy = var.assume_role_policy_json
+  assume_role_policy = local.assume_role_policy
 }
 
 resource "aws_iam_role_policy" "gateway_execution" {

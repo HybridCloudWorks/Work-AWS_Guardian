@@ -6,9 +6,11 @@ the truth about a finding is driven by evidence, not by optimism:
 - Requesting a remediation records intent (`REMEDIATION_REQUESTED`).
 - A tool outcome records what the tool reported (`SUCCEEDED` / `NOOP` /
   `FAILED`) but **never** claims the underlying drift is fixed.
-- Only a **confirming discovery read** — the drift is no longer observed while
-  the finding sits in a post-remediation success/no-op state — may move a
-  finding to `RESOLVED` (requirements CCG-REQ-005, CCG-REQ-026, ACC-14).
+- Only a **confirming discovery read bound to run evidence** — a completed,
+  non-partial run whose correlation ID matches the context, with the drift no
+  longer observed while the finding sits in a post-remediation success/no-op
+  state — may move a finding to `RESOLVED` (requirements CCG-REQ-005,
+  CCG-REQ-026, CCG-REQ-042, ACC-14/ACC-17).
 - Uncertain or failed outcomes leave the finding unresolved and require a later
   read; they never short-circuit to `RESOLVED`.
 
@@ -25,7 +27,13 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from .contracts import AuditEvent, Finding, FindingStatus, ToolOutcome
+from .contracts import (
+    AuditEvent,
+    DiscoveryRun,
+    Finding,
+    FindingStatus,
+    ToolOutcome,
+)
 from .ports import AuditSink, FindingRepository
 
 # Observability note (P1.4): the reconciler deliberately emits NO tool-outcome
@@ -133,6 +141,16 @@ class ReconciliationError(LookupError):
     """Raised when reconciliation targets a finding that does not exist."""
 
 
+class UncorroboratedResolutionError(ValueError):
+    """Raised when a resolution confirmation lacks valid discovery evidence.
+
+    A confirming read may resolve a finding only when it is bound to a
+    completed, non-partial discovery run whose correlation ID matches the
+    reconciliation context (review finding M1 / CCG-REQ-042). Anything else is
+    rejected and audited rather than silently resolving the finding.
+    """
+
+
 def is_allowed_transition(current: FindingStatus, target: FindingStatus) -> bool:
     if current == target:
         return True
@@ -173,9 +191,17 @@ class ReconciliationService:
         finding_id: str,
         context: ReconcileContext,
         *,
+        run: DiscoveryRun | None,
         drift_still_present: bool,
     ) -> Finding:
-        """Apply a confirming discovery read.
+        """Apply a confirming discovery read bound to run evidence (M1).
+
+        The confirmation must reference the completed discovery run that
+        produced the clean read: ``run`` must be provided, must not be partial
+        (no source failures), and its correlation ID must match the
+        reconciliation context. A reference-less, partial, or mismatched
+        confirmation is rejected and audited (CCG-REQ-042, ACC-17) — it never
+        resolves the finding.
 
         If drift is gone and the finding is in a post-remediation success/no-op
         state, resolve it. If drift is still present, the finding is not
@@ -183,6 +209,21 @@ class ReconciliationService:
         becomes RESOLVED without a clean read.
         """
         finding = self._require(finding_id)
+        if run is None:
+            self._reject_resolution(finding_id, context, "missing_discovery_run_reference")
+            raise UncorroboratedResolutionError(
+                "resolution confirmation lacks a discovery-run reference; rejecting"
+            )
+        if run.partial or run.failures:
+            self._reject_resolution(finding_id, context, "partial_discovery_run")
+            raise UncorroboratedResolutionError(
+                "resolution confirmation references a partial discovery run; rejecting"
+            )
+        if run.correlation_id != context.correlation_id:
+            self._reject_resolution(finding_id, context, "discovery_correlation_mismatch")
+            raise UncorroboratedResolutionError(
+                "resolution confirmation correlation ID does not match the discovery run; rejecting"
+            )
         if drift_still_present:
             # Nothing to resolve; a fresh discovery run already re-observed drift
             # and updated the finding via the normal merge path.
@@ -196,8 +237,30 @@ class ReconciliationService:
             FindingStatus.RESOLVED,
             context,
             event_type="reconcile.resolved",
-            details={"confirmed_by": "discovery_read"},
+            details={
+                "confirmed_by": "discovery_read",
+                "discovery_run_id": run.run_id,
+                "discovery_correlation_id": run.correlation_id,
+            },
         )
+
+    def _reject_resolution(
+        self, finding_id: str, context: ReconcileContext, reason: str
+    ) -> None:
+        """Audit a rejected resolution confirmation without changing state."""
+        if self._audit_sink is not None:
+            self._audit_sink.record(
+                AuditEvent(
+                    event_id=str(uuid4()),
+                    event_type="reconcile.resolution_rejected",
+                    actor=context.actor,
+                    request_id=context.request_id,
+                    correlation_id=context.correlation_id,
+                    outcome="REJECTED",
+                    occurred_at=datetime.now(timezone.utc),
+                    details={"finding_id": finding_id, "reason": reason},
+                )
+            )
 
     # --- internals -------------------------------------------------------
 

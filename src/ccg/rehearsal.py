@@ -362,7 +362,9 @@ def run_rehearsal(*, with_voice: bool = False) -> RehearsalResult:
         )
 
     # 7. Rediscover with the drift gone (no signals) and reconcile to RESOLVED.
-    DiscoveryCoordinator(
+    #    The confirming run's evidence (run ID + matching correlation) is what
+    #    authorizes each resolution (M1 / CCG-REQ-042).
+    confirming_run = DiscoveryCoordinator(
         [StaticDiscoverySource("config", [])], repo, audit, metrics=metrics
     ).run(f"{CORRELATION_ID}-2")
     resolved_evidence: list[ScenarioEvidence] = []
@@ -374,6 +376,7 @@ def run_rehearsal(*, with_voice: bool = False) -> RehearsalResult:
                 correlation_id=f"{CORRELATION_ID}-2",
                 request_id=f"reconcile-{evidence.scenario_id}",
             ),
+            run=confirming_run,
             drift_still_present=False,
         )
         final: Finding = repo.get(evidence.finding_id)  # type: ignore[assignment]

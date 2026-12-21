@@ -192,6 +192,63 @@ class GatewayEmissionTests(unittest.TestCase):
         )
         _assert_no_secrets_or_arns(self, metrics)
 
+    def test_idempotency_conflict_emits_conflict_metric(self) -> None:
+        # H3 / CCG-REQ-041: same key, changed payload -> rejected before the
+        # tool, with a dedicated conflict metric carrying only the tool name.
+        metrics = InMemoryMetricSink()
+        gateway = InMemoryCedarGateway(RecordingAuditSink(), permit_active=True, metrics=metrics)
+        gateway.activate_permits("v1")
+        gateway.register("s3_encryption_enablement", lambda r: _applied(r))
+        gateway.invoke(_request(idem="idem-c"))
+        conflict = gateway.invoke(
+            RemediationRequest(
+                request_id="req-c2",
+                correlation_id="corr-1",
+                actor="admin",
+                tool="s3_encryption_enablement",
+                target=TargetRef(_ARN_LIKE, "s3_bucket", {"CCGDemo": "true"}),
+                parameters={"algorithm": "aws:kms"},
+                idempotency_key="idem-c",
+            )
+        )
+        self.assertEqual(conflict.tool_result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(
+            metrics.count(Metric.TOOL_IDEMPOTENCY_CONFLICT, {"tool": "s3_encryption_enablement"}),
+            1,
+        )
+        self.assertEqual(metrics.count(Metric.TOOL_APPLIED, {"tool": "s3_encryption_enablement"}), 1)
+        _assert_no_secrets_or_arns(self, metrics)
+
+    def test_failed_execution_is_not_replayed_and_retry_reexecutes(self) -> None:
+        metrics = InMemoryMetricSink()
+        gateway = InMemoryCedarGateway(RecordingAuditSink(), permit_active=True, metrics=metrics)
+        gateway.activate_permits("v1")
+        calls = {"n": 0}
+
+        def flaky(request: RemediationRequest) -> ToolResult:
+            calls["n"] += 1
+            handler = _applied if calls["n"] > 1 else _failed
+            return handler(request)
+
+        gateway.register("s3_encryption_enablement", flaky)
+        failed = gateway.invoke(_request())
+        retry = gateway.invoke(_request())  # same key + payload: retry permitted
+        replay = gateway.invoke(_request())  # now cached as APPLIED
+        self.assertEqual(failed.tool_result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(retry.tool_result.outcome, ToolOutcome.APPLIED)
+        self.assertTrue(replay.tool_result.idempotency_replayed)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(metrics.count(Metric.TOOL_FAILED, {"tool": "s3_encryption_enablement"}), 1)
+        self.assertEqual(metrics.count(Metric.TOOL_APPLIED, {"tool": "s3_encryption_enablement"}), 1)
+        self.assertEqual(
+            metrics.count(
+                Metric.TOOL_NOOP,
+                {"tool": "s3_encryption_enablement", "reason": "idempotent_replay"},
+            ),
+            1,
+        )
+        _assert_no_secrets_or_arns(self, metrics)
+
 
 def _applied(request: RemediationRequest) -> ToolResult:
     return ToolResult(ToolOutcome.APPLIED, request.tool, request.target.arn, True, "applied")

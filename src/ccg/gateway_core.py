@@ -8,8 +8,9 @@ production client (`gateway.AgentCoreGatewayClient`):
   IDs, policy version);
 * emitting the audit trail (``gateway.decision`` always; ``remediation.execution``
   only on an ALLOW that executes a tool);
-* the idempotency replay check (a repeated idempotency key never executes the
-  tool twice);
+* the idempotency replay check (a repeated idempotency key bound to the same
+  payload never executes the tool twice; the same key with a changed payload is
+  rejected before execution);
 * the order of operations: decide -> (DENY: record + return) / (ALLOW: execute
   the registered tool exactly once -> record).
 
@@ -32,6 +33,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
+import hashlib
+import json
 from uuid import uuid4
 
 from .contracts import (
@@ -91,7 +94,13 @@ class GatewayInvocationSkeleton:
         self._audit_sink = audit_sink
         self._metrics = metrics or NullMetricSink()
         self._tools: dict[str, ToolHandler] = {}
-        self._replays: dict[str, ToolResult] = {}
+        # Idempotency replay cache (P1.1/H3, CCG-REQ-041): an idempotency key is
+        # bound to the digest of the executed payload. The cached value is
+        # ``(payload_digest, result_or_None)``; ``None`` marks an execution whose
+        # outcome was FAILED/uncertain, which is deliberately NOT replayable — a
+        # retry with the same key and payload may execute again rather than
+        # inherit the failure.
+        self._replays: dict[str, tuple[str, ToolResult | None]] = {}
 
     # -- registration -------------------------------------------------------
 
@@ -122,19 +131,86 @@ class GatewayInvocationSkeleton:
         # ALLOW: idempotent replay never re-executes the tool. A replay is a
         # no-op by construction (the mutation already happened once), so it is
         # counted as a tool no-op — matching the threat-model replay signal.
-        if request.idempotency_key in self._replays:
-            replay = replace(self._replays[request.idempotency_key], idempotency_replayed=True)
-            self._metrics.increment(
-                Metric.TOOL_NOOP, dimensions={"tool": request.tool, "reason": "idempotent_replay"}
-            )
-            return InvocationResult(decision=decision, tool_result=replay)
+        # A replay with a CHANGED payload is rejected before execution (H3):
+        # the same key may never authorize a different mutation.
+        digest = self._payload_digest(request)
+        cached = self._replays.get(request.idempotency_key)
+        if cached is not None:
+            cached_digest, cached_result = cached
+            if cached_digest != digest:
+                conflict = ToolResult(
+                    outcome=ToolOutcome.FAILED,
+                    tool=request.tool,
+                    target_arn=request.target.arn,
+                    changed=False,
+                    message="idempotency key was reused with a different payload; rejected",
+                    details={"error_type": "idempotency_key_conflict"},
+                )
+                self._record_idempotency_conflict(request, digest)
+                return InvocationResult(decision=decision, tool_result=conflict)
+            if cached_result is not None:
+                replay = replace(cached_result, idempotency_replayed=True)
+                self._metrics.increment(
+                    Metric.TOOL_NOOP, dimensions={"tool": request.tool, "reason": "idempotent_replay"}
+                )
+                return InvocationResult(decision=decision, tool_result=replay)
+            # cached_result is None: the previous execution failed or was
+            # uncertain, so nothing is replayable. Fall through and retry the
+            # execution under the same key and payload.
 
         result = self._execute_tool(request)
-        self._replays[request.idempotency_key] = result
+        replayable = result if result.outcome in (ToolOutcome.APPLIED, ToolOutcome.NOOP) else None
+        self._replays[request.idempotency_key] = (digest, replayable)
         self._record_execution(request, result)
         return InvocationResult(decision=decision, tool_result=result)
 
     # -- helpers ------------------------------------------------------------
+
+    @staticmethod
+    def _payload_digest(request: RemediationRequest) -> str:
+        """Digest binding an idempotency key to the executed payload (H3).
+
+        Hashes ``(tool, target ARN, sorted parameters, expected finding
+        version)`` over the contract's own JSON serialization so the digest is
+        canonical regardless of caller dict ordering. Only the digest is ever
+        stored or audited — never the raw key or parameters.
+        """
+        record = request.to_record()
+        canonical = json.dumps(
+            {
+                "tool": record["tool"],
+                "target_arn": record["target"]["arn"],
+                "parameters": record["parameters"],
+                "expected_finding_version": record["expected_finding_version"],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _record_idempotency_conflict(self, request: RemediationRequest, digest: str) -> None:
+        """Audit + count a rejected key/payload conflict (never the raw key)."""
+        self._metrics.increment(
+            Metric.TOOL_IDEMPOTENCY_CONFLICT, dimensions={"tool": request.tool}
+        )
+        self._audit_sink.record(
+            AuditEvent(
+                event_id=str(uuid4()),
+                event_type="remediation.idempotency_conflict",
+                actor=request.actor,
+                request_id=request.request_id,
+                correlation_id=request.correlation_id,
+                outcome="REJECTED",
+                occurred_at=datetime.now(timezone.utc),
+                target=request.target.arn,
+                details={
+                    "tool": request.tool,
+                    "target_arn": request.target.arn,
+                    "payload_digest_prefix": digest[:16],
+                    "error_type": "idempotency_key_conflict",
+                },
+            )
+        )
 
     def _assert_decision_usable(self, decision: PolicyDecision) -> None:
         """Fail closed on ambiguous or incomplete decision evidence."""

@@ -6,7 +6,7 @@ locals {
 
 # EventBridge schedule and discovery Lambda stub.
 #
-# Design §3.1: EventBridge invokes a Python 3.14 discovery Lambda at a
+# Design §3.1: EventBridge invokes a Python 3.15 discovery Lambda at a
 # configurable schedule (default 15 min). The discovery role can read only
 # the approved source APIs (Config, Security Hub, CloudTrail) and write the
 # evidence destinations; it cannot assume the remediation role or call any
@@ -182,8 +182,10 @@ resource "aws_lambda_function" "discovery" {
   function_name = "${var.name_prefix}-discovery"
   description   = "CCG POC read-only discovery run (Config / SecurityHub / CloudTrail)."
 
-  # Python 3.14 baseline (ADR 0006).
-  runtime = "python3.14"
+  # Python 3.15 latest-only baseline (ADR-0008). The `python3.15` managed
+  # runtime identifier is pending live-region confirmation in the gate-0.2
+  # capability capture; flip only after that row is checked.
+  runtime = "python3.15"
   handler = "ccg.discovery_handler.lambda_handler"
   role    = var.discovery_role_arn
 

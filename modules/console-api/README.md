@@ -15,7 +15,7 @@ Always created (no runtime cost, safe to review):
 - `aws_cognito_user_pool_client.console` — OAuth2 code-flow client; callback URLs are localhost placeholders until Next.js hosting URL is known.
 
 Created when `enable_console = true`:
-- `aws_lambda_function.api` — Python 3.14 read/control-plane handler.
+- `aws_lambda_function.api` — Python 3.15 read/control-plane handler.
 - `aws_apigatewayv2_api.console` — HTTP API with JWT Cognito authorizer.
 - `aws_apigatewayv2_authorizer.cognito`, `aws_apigatewayv2_integration.lambda`, `aws_apigatewayv2_route.proxy`, `aws_apigatewayv2_stage.default` — API wiring.
 - `aws_lambda_permission.api_gateway_invoke` — resource-based policy for API Gateway to invoke Lambda.

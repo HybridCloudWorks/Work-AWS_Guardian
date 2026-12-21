@@ -31,6 +31,38 @@ The console renders the fields the API returns, so the acceptance scenarios are 
 
 ACC-12/ACC-13 (voice) are out of scope for this shell; voice is disabled by default and no microphone or Nova Sonic stream is started.
 
+## Client hardening (task 8.9, issue #89)
+
+- **Validated responses.** Every API payload (policy state, findings, decision evidence) passes a hand-rolled runtime guard in `lib/api.ts`. Unknown `decision` or `enforcement_mode` values, wrong types, a non-JSON `content-type`, or an unparseable body are rejected with a fixed message. React renders all strings as text, so hostile values such as `<img src=x onerror=alert(1)>` stay inert.
+- **Fixed, user-safe errors.** 401, 403, 409, timeouts, and network failures map to fixed messages. Raw fetch or exception text is never displayed. `app/error.tsx` is the route error boundary and also shows a fixed message.
+- **Requests.** `cache: "no-store"`, `credentials: "include"`, a 10 s `AbortSignal.timeout`, and a fresh `X-CCG-Request-Id` (`crypto.randomUUID()`) header on every call. A newer refresh supersedes an older one (request token). Per-finding evidence fetches are capped at 25; a batch endpoint (several `finding_id` values per call) is the right long-term fix for this N+1 pattern.
+- **Activation.** The button opens a confirm step that shows the target mode, the server-reported policy version, and the generation. Nothing is sent until the user confirms. The reason is limited to 200 characters. After any failed activation, including 409, the console re-reads server state and keeps the error visible. The request is still built from server state and never from a hardcoded version.
+- **Base URL.** `NEXT_PUBLIC_API_BASE_URL` must be empty (same-origin) or an `https:` URL without credentials, query, or fragment. Anything else fails every request with a configuration error.
+- **`NEXT_PUBLIC_*` values are public.** They are inlined into the browser bundle at build time. Never put a secret, token, or internal-only hostname in them.
+
+## Server requirements (the console cannot enforce these)
+
+The API behind `NEXT_PUBLIC_API_BASE_URL` must provide:
+
+- **Session cookie flags:** `Secure; HttpOnly; SameSite=Lax` (or `Strict` when the API is same-site with the console) and a narrow `Path`. Prefer a `__Host-` prefixed cookie when the API is same-origin. The console sends `credentials: "include"`.
+- **CORS (only when the API is cross-origin):** an exact `Access-Control-Allow-Origin` for the console origin (never `*` with credentials), `Access-Control-Allow-Credentials: true`, `Access-Control-Allow-Headers: content-type, x-ccg-request-id`, and `Access-Control-Allow-Methods: GET, POST`. Keep the preflight cache short.
+- **CSRF:** every state-changing request carries the custom `X-CCG-Request-Id` header and a JSON body. The server must reject `POST` requests that lack that header, that are not `Content-Type: application/json`, or whose `Origin` is not the console origin. A cross-site form or simple request cannot set a custom header or a JSON content type without a CORS preflight, which the allow-list above denies. The header value is also the correlation ID: log it with the decision evidence.
+- **Authorization:** the API authenticates the session and authorizes every call. Return 401 for a missing or expired session and 403 for an authenticated caller who lacks the admin group. The console only renders those states.
+
+## Required hosting headers
+
+Static export (`output: "export"`) cannot set response headers, and this repository does not yet ship the hosting module (CDN or static host) that sets them. Until it does, the console is not safe to publish. The host must send these headers on every response:
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; connect-src 'self' <api-origin>; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `no-referrer` |
+| `Permissions-Policy` | `microphone=(), camera=()` |
+| `Strict-Transport-Security` | `max-age=63072000; includeSubDomains` (add `preload` only after reviewing the implications) |
+
+Replace `<api-origin>` with the API origin, or drop it when the API is same-origin. **Validate the CSP against a real `next build` output before relying on it.** A static export emits inline bootstrap scripts, so `script-src 'self'` as written may block them. If it does, choose between per-build script hashes and a nonce-capable host, and record the decision in an ADR. Do not add `'unsafe-inline'` or `'unsafe-eval'` to make it pass. `frame-ancestors` is only honored as a header, not as a `<meta>` tag.
+
 ## Install and validate
 
 Install and validate with the pinned versions in `package.json`:
