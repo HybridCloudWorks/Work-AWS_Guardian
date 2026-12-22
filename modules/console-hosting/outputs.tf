@@ -3,6 +3,11 @@ output "bucket_name" {
   value       = one(aws_s3_bucket.site[*].id)
 }
 
+output "bucket_arn" {
+  description = "Console site bucket ARN (null while enable_console_hosting = false). Authorized as an access-log source by the audit bucket policy."
+  value       = one(aws_s3_bucket.site[*].arn)
+}
+
 output "distribution_id" {
   description = "CloudFront distribution ID (null while enable_console_hosting = false)."
   value       = one(aws_cloudfront_distribution.site[*].id)

@@ -1,5 +1,10 @@
 resource "aws_s3_bucket" "audit" {
   bucket_prefix = "${var.name_prefix}-audit-"
+
+  # Triaged Checkov findings (recorded in docs/security/SECURITY_ASSESSMENT_PLAN.md, section 7):
+  #checkov:skip=CKV_AWS_144:No cross-region replication in the POC (cost rule); evidence is retained 30 days and the bucket is single-region by design.
+  #checkov:skip=CKV_AWS_145:AES256 with AWS-managed keys by design (ADR-0003, no customer-managed KMS key in the POC); the bucket policy pins AES256.
+  #checkov:skip=CKV2_AWS_62:No event notifications are needed; audit objects are read explicitly, not through triggers.
 }
 
 resource "aws_s3_bucket_public_access_block" "audit" {
@@ -196,7 +201,7 @@ data "aws_iam_policy_document" "bucket" {
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = [aws_s3_bucket.audit.arn]
+      values   = concat([aws_s3_bucket.audit.arn], var.additional_log_source_bucket_arns)
     }
   }
 

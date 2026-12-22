@@ -20,6 +20,28 @@ variable "api_origin" {
   }
 }
 
+variable "enable_access_logging" {
+  description = "Deliver S3 server access logs for the site bucket to access_log_bucket_name under log/console/. Must be a plan-time known bool (the bucket name is not)."
+  type        = bool
+  default     = false
+}
+
+variable "access_log_bucket_name" {
+  description = "Name of the audit bucket that receives site access logs. Required when enable_access_logging is true; the audit bucket policy must list the site bucket as a log source."
+  type        = string
+  default     = ""
+}
+
+variable "noncurrent_version_expiration_days" {
+  description = "Days after which displaced (noncurrent) site object versions are deleted. Keeps rollback to the previous deploy while bounding storage."
+  type        = number
+  default     = 7
+  validation {
+    condition     = var.noncurrent_version_expiration_days >= 1
+    error_message = "noncurrent_version_expiration_days must be at least 1."
+  }
+}
+
 variable "price_class" {
   description = "CloudFront price class. PriceClass_100 (North America and Europe edges) is the cheapest and has no idle cost."
   type        = string

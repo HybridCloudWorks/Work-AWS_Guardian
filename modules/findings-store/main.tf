@@ -19,6 +19,7 @@
 # sort key) because every access is a point lookup by the prefixed id, which
 # keeps the table on-demand and cheap.
 resource "aws_dynamodb_table" "drift" {
+  #checkov:skip=CKV_AWS_119:DynamoDB uses the AWS-owned/managed key by design (ADR-0003, no customer-managed KMS key in the POC); server-side encryption is enabled.
   name         = "${var.name_prefix}-drift"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "finding_id"

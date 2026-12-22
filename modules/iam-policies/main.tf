@@ -79,6 +79,7 @@ locals {
 # --- Discovery role: read-only sources + write evidence -----------------------
 
 data "aws_iam_policy_document" "discovery" {
+  #checkov:skip=CKV_AWS_356:Resource "*" appears only on (a) read-only config/securityhub/cloudtrail Describe/Get/List/LookupEvents actions, which do not support resource-level permissions (AWS Service Authorization Reference), and (b) the explicit Deny boundary, where "*" is intended. Every write statement is scoped to a specific ARN.
   # Read-only collection. These Describe/Get/List actions do not support
   # resource-level scoping, so the resource is "*" but the actions are strictly
   # read-only and confined to the three approved services.

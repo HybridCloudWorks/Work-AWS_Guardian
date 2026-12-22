@@ -27,6 +27,11 @@ module "audit_storage" {
   name_prefix           = var.name_prefix
   audit_expiration_days = var.audit_expiration_days
   enable_access_logging = var.enable_audit_access_logging
+
+  # Console site bucket logs into log/console/. A name-prefix pattern (the site
+  # bucket uses bucket_prefix "<name_prefix>-console-") avoids a module cycle with
+  # console_hosting; the policy statement is also pinned to this account.
+  additional_log_source_bucket_arns = var.enable_console_hosting ? ["arn:aws:s3:::${var.name_prefix}-console-*"] : []
 }
 
 module "findings_store" {
@@ -206,6 +211,8 @@ module "console_hosting" {
 
   name_prefix            = var.name_prefix
   enable_console_hosting = var.enable_console_hosting
+  enable_access_logging  = var.enable_audit_access_logging
+  access_log_bucket_name = module.audit_storage.bucket_name
   # Not coalesce(x, ""): coalesce fails when every argument is null or empty.
   api_origin = module.console_api.api_gateway_endpoint != null ? module.console_api.api_gateway_endpoint : ""
 }

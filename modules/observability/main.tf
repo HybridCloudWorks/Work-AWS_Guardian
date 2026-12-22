@@ -1,4 +1,6 @@
 resource "aws_cloudwatch_log_group" "app" {
+  #checkov:skip=CKV_AWS_158:CloudWatch Logs uses the default service encryption, not a customer-managed KMS key (ADR-0003, no CMK in the POC).
+  #checkov:skip=CKV_AWS_338:Retention is 7 days by the POC cost/retention rule; Checkov expects at least 1 year.
   name              = "/ccg/${var.name_prefix}"
   retention_in_days = var.log_retention_days
 }
