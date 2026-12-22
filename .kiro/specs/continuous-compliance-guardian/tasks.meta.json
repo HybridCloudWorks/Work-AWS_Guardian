@@ -716,6 +716,18 @@
         "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
         "timestamp": 1797903455965
       }
+    ],
+    "10.1 Triage the first Checkov results (issue #90)": [
+      {
+        "executionId": "078e3695-d3cf-4095-bd37-e10df44b2286",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797917375990
+      },
+      {
+        "executionId": "078e3695-d3cf-4095-bd37-e10df44b2286",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797917390640
+      }
     ]
   }
 }
