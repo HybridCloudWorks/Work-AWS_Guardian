@@ -54,7 +54,11 @@ from ccg.seed import (
     SeedSafetyError,
     guard_cleanup_target,
 )
-from ccg.testing import InMemoryFindingRepository, RecordingAuditSink
+from ccg.testing import (
+    InMemoryDiscoveryRunStore,
+    InMemoryFindingRepository,
+    RecordingAuditSink,
+)
 from ccg.tools import default_tool_handlers
 
 NOW = datetime(2026, 10, 10, 12, 0, tzinfo=timezone.utc)
@@ -205,33 +209,40 @@ class ReconciliationGateTests(unittest.TestCase):
     def test_gate_clears_after_discovery_resolves(self) -> None:
         """A mid-remediation finding blocks the gate; once a confirming
         discovery read resolves it, the gate clears."""
+        from datetime import timedelta
+
+        from ccg.contracts import DiscoveryRun, ToolOutcome
+        from ccg.ports import DiscoveryRunRecord
+
         repo = InMemoryFindingRepository()
         audit = RecordingAuditSink()
-        svc = ReconciliationService(repo, audit)
+        runs = InMemoryDiscoveryRunStore()
+        svc = ReconciliationService(repo, audit, run_store=runs)
         repo.upsert(_finding("f-1", FindingStatus.OPEN))
         ctx = ReconcileContext(actor="admin", correlation_id="corr-td", request_id="r-1")
         svc.mark_requested("f-1", ctx)
-        from ccg.contracts import ToolOutcome
-
         svc.record_tool_outcome("f-1", ToolOutcome.APPLIED, ctx)
         # In flight: gate blocked.
         self.assertTrue(teardown_blocking_findings(repo.list_findings()))
-        # Confirming discovery read (drift gone) resolves it, bound to the
-        # completed run's evidence (M1 / CCG-REQ-042).
-        from datetime import datetime, timezone
-
-        from ccg.contracts import DiscoveryRun
-
-        confirming_run = DiscoveryRun(
-            run_id="run-td",
-            correlation_id="corr-td",
-            started_at=datetime(2026, 9, 15, 12, 0, tzinfo=timezone.utc),
-            completed_at=datetime(2026, 9, 15, 12, 1, tzinfo=timezone.utc),
-            signals_seen=0,
-            findings_upserted=0,
-            failures=(),
+        # Confirming discovery read (drift gone) resolves it, bound to the stored
+        # run's evidence (M1 / CCG-REQ-042 / issue #76): the run examined the
+        # resource and started after the tool outcome.
+        started = datetime.now(timezone.utc) + timedelta(seconds=1)
+        runs.save(
+            DiscoveryRunRecord(
+                run=DiscoveryRun(
+                    run_id="run-td",
+                    correlation_id="corr-td",
+                    started_at=started,
+                    completed_at=started + timedelta(seconds=1),
+                    signals_seen=0,
+                    findings_upserted=0,
+                    failures=(),
+                ),
+                examined_arns=frozenset({"arn:aws:s3:::ccg-demo"}),
+            )
         )
-        svc.confirm_from_discovery("f-1", ctx, run=confirming_run, drift_still_present=False)
+        svc.confirm_from_discovery("f-1", ctx, run_id="run-td")
         self.assertEqual(repo.get("f-1").status, FindingStatus.RESOLVED)
         self.assertEqual(teardown_blocking_findings(repo.list_findings()), [])
 

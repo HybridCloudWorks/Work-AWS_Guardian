@@ -97,8 +97,12 @@ class FakeControlPlaneClient:
             status=self.fail_status or self.stuck_status or self.status,
         )
 
-    def update_policy(self, enforcement_mode: str) -> UpdatePolicyResponse:
+    def update_policy(
+        self, enforcement_mode: str, policy_set_version: str | None = None
+    ) -> UpdatePolicyResponse:
         self.update_calls += 1
+        if policy_set_version is not None:
+            self.version = policy_set_version
         # A schema error rejects the *activation* (ACTIVE) update; reverting to
         # the deny-safe LOG_ONLY posture still succeeds, so force_deny_safe can
         # reconcile. This models UPDATE_FAILED on a bad policy while rollback works.

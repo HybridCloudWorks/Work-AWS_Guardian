@@ -1,6 +1,17 @@
 provider "aws" {
   region = var.aws_region
 
+  # Optional role assumption (issue #87). null (default) keeps the ambient
+  # credential chain unchanged: no assume_role block is emitted.
+  dynamic "assume_role" {
+    for_each = var.assume_role_arn != null ? [var.assume_role_arn] : []
+
+    content {
+      role_arn    = assume_role.value
+      external_id = var.assume_role_external_id
+    }
+  }
+
   default_tags {
     tags = merge(var.tags, {
       Project     = "comp_guardian"
@@ -130,6 +141,8 @@ module "remediation_tools" {
   findings_table_name      = module.findings_store.table_name
   audit_bucket_name        = module.audit_storage.bucket_name
   enable_remediation_tools = var.enable_remediation_tools
+  # Only the Gateway execution role may invoke the tool Lambdas (resource policy).
+  gateway_execution_role_arn = module.agentcore_gateway.gateway_execution_role_arn
 }
 
 # AgentCore Gateway tool targets and Cedar policy set.
@@ -138,12 +151,12 @@ module "gateway_policy" {
   source = "./modules/gateway-policy"
 
   name_prefix              = var.name_prefix
-  gateway_id               = coalesce(module.agentcore_gateway.gateway_id, "")
-  policy_engine_id         = coalesce(module.agentcore_gateway.policy_engine_id, "")
-  sg_correction_lambda_arn = coalesce(module.remediation_tools.sg_correction_lambda_arn, "")
-  s3_encryption_lambda_arn = coalesce(module.remediation_tools.s3_encryption_lambda_arn, "")
-  tagging_lambda_arn       = coalesce(module.remediation_tools.tagging_lambda_arn, "")
-  key_rotation_lambda_arn  = coalesce(module.remediation_tools.key_rotation_lambda_arn, "")
+  gateway_id               = module.agentcore_gateway.gateway_id != null ? module.agentcore_gateway.gateway_id : ""
+  policy_engine_id         = module.agentcore_gateway.policy_engine_id != null ? module.agentcore_gateway.policy_engine_id : ""
+  sg_correction_lambda_arn = module.remediation_tools.sg_correction_lambda_arn != null ? module.remediation_tools.sg_correction_lambda_arn : ""
+  s3_encryption_lambda_arn = module.remediation_tools.s3_encryption_lambda_arn != null ? module.remediation_tools.s3_encryption_lambda_arn : ""
+  tagging_lambda_arn       = module.remediation_tools.tagging_lambda_arn != null ? module.remediation_tools.tagging_lambda_arn : ""
+  key_rotation_lambda_arn  = module.remediation_tools.key_rotation_lambda_arn != null ? module.remediation_tools.key_rotation_lambda_arn : ""
   enable_gateway_policy    = var.enable_agentcore_gateway && var.enable_remediation_tools
 }
 
@@ -163,6 +176,9 @@ module "console_api" {
   findings_table_name = module.findings_store.table_name
   audit_bucket_name   = module.audit_storage.bucket_name
   enable_console      = var.enable_console
+  console_origin      = var.console_origin
+
+  cognito_deletion_protection = var.cognito_deletion_protection
 }
 
 # Nova Sonic read-only voice adapter (off by default, CCG-REQ-032).
@@ -179,4 +195,17 @@ module "voice_adapter" {
   log_group_name      = module.observability.log_group_name
   findings_table_name = module.findings_store.table_name
   enable_voice        = var.enable_voice
+}
+
+# Static console hosting (S3 + CloudFront OAC + security headers). Off by default.
+# console_origin (CORS on the API) is a root input rather than a module output so
+# the API and the distribution do not form a dependency cycle: apply hosting
+# first, then set console_origin to its console_origin output.
+module "console_hosting" {
+  source = "./modules/console-hosting"
+
+  name_prefix            = var.name_prefix
+  enable_console_hosting = var.enable_console_hosting
+  # Not coalesce(x, ""): coalesce fails when every argument is null or empty.
+  api_origin = module.console_api.api_gateway_endpoint != null ? module.console_api.api_gateway_endpoint : ""
 }

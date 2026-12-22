@@ -172,3 +172,43 @@ def test_placeholders_in_comments_do_not_satisfy_the_check() -> None:
 def test_missing_activation_gate_comment_is_rejected() -> None:
     bad = PERMITS.replace("ACTIVATION GATE", "NOTE")
     assert any("ACTIVATION GATE" in e for e in errors(permits=bad))
+
+
+# --- confirmed access-key rotation is never permitted (ADR-0004, task 9.3) ----
+
+CONFIRMED = 'AgentCore::Action::"RemediationTarget___access_key_rotation_confirmed"'
+_GW = 'AgentCore::Gateway::"<GATEWAY_ARN>"'
+
+
+def test_permit_for_confirmed_rotation_is_rejected() -> None:
+    bad = PERMITS + (
+        f"\npermit(\n  principal is AgentCore::IamEntity,\n  action == {CONFIRMED},\n"
+        f"  resource == {_GW}\n) when {{\n"
+        '  principal.id like "arn:aws:sts::<ACCOUNT_ID>:assumed-role/<REMEDIATOR_ROLE_NAME>/*"\n};\n'
+    )
+    assert any("must never be permitted" in e for e in errors(permits=bad))
+
+
+def test_removing_confirmed_rotation_forbid_is_rejected() -> None:
+    block = f"forbid(\n  principal,\n  action == {CONFIRMED},\n  resource == {_GW}\n);"
+    assert block in GUARDRAILS.replace("\r\n", "\n")
+    bad = GUARDRAILS.replace("\r\n", "\n").replace(block, "")
+    assert any("missing unconditional forbid" in e for e in errors(guardrails=bad))
+
+
+def test_conditional_confirmed_rotation_forbid_is_rejected() -> None:
+    block = f"  resource == {_GW}\n);"
+    text = GUARDRAILS.replace("\r\n", "\n")
+    idx = text.index(CONFIRMED)
+    end = text.index(block, idx) + len(block)
+    bad = text[:end - 2] + ") when { context.input has confirm };" + text[end:]
+    assert any("missing unconditional forbid" in e for e in errors(guardrails=bad))
+
+
+def test_schema_must_declare_confirmed_rotation() -> None:
+    import json
+
+    schema = json.loads(SCHEMA)
+    del schema["AgentCore"]["actions"]["RemediationTarget___access_key_rotation_confirmed"]
+    result = vpb.run_checks(PERMITS, GUARDRAILS, json.dumps(schema))
+    assert any("is not declared" in e for e in result)

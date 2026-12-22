@@ -12,12 +12,13 @@ from .contracts import (
     PolicyActivationRequest,
     PolicyActivationResult,
     PolicyDecision,
-    PolicyEnforcementMode,
+    JsonValue,
     PolicyState,
     RemediationCommand,
     RemediationRequest,
 )
 from .finding_rules import FindingRuleError, validate_command_against_rule
+from .gateway_core import EvaluatedPolicyDecision
 from .policy import PolicyActivationService
 from .ports import DecisionEvidenceRepository, FindingTargetResolver, GatewayInvocationPort
 
@@ -31,6 +32,8 @@ class AuthenticatedPrincipal:
     actor: str
     roles: frozenset[str]
     authenticated: bool = True
+    #: Verified identity attributes (e.g. issuer, client id) as sorted pairs.
+    attributes: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.actor.strip():
@@ -90,7 +93,12 @@ class ComplianceApi:
         # boundary remain independent downstream checks; this never substitutes
         # for them.
         try:
-            validate_command_against_rule(finding.rule_id, command.tool, command.parameters)
+            validate_command_against_rule(
+                finding.rule_id,
+                command.tool,
+                command.parameters,
+                target_arn=finding.target.arn,
+            )
         except FindingRuleError as exc:
             # VALIDATION_ERROR semantics; surfaced as a 400 at the HTTP adapter.
             raise ValueError(str(exc)) from exc
@@ -104,8 +112,10 @@ class ComplianceApi:
             idempotency_key=command.idempotency_key,
             expected_finding_version=command.expected_finding_version,
         )
+        # Capture the engine state the decision is made under, before invoking.
+        policy_state = self._policy.current_state()
         result = self._gateway.invoke(request)
-        self._record_decision_evidence(finding.finding_id, result)
+        self._record_decision_evidence(finding.finding_id, result, principal, policy_state)
         return result
 
     def get_decision_evidence(
@@ -131,11 +141,17 @@ class ComplianceApi:
         assert request_id is not None
         return self._decision_evidence.by_request_id(request_id)
 
-    def _record_decision_evidence(self, finding_id: str, result: InvocationResult) -> None:
+    def _record_decision_evidence(
+        self,
+        finding_id: str,
+        result: InvocationResult,
+        principal: AuthenticatedPrincipal,
+        policy_state: PolicyState,
+    ) -> None:
         if self._decision_evidence is None:
             return
         self._decision_evidence.record(
-            _evidence_from_decision(result.decision),
+            _evidence_from_decision(result.decision, principal, policy_state),
             finding_id=finding_id,
         )
 
@@ -157,30 +173,44 @@ class ComplianceApi:
             raise UnauthorizedError("authentication is required")
 
 
-def _evidence_from_decision(decision: PolicyDecision) -> DecisionEvidence:
-    """Project a lightweight :class:`PolicyDecision` into durable evidence.
+def _evidence_from_decision(
+    decision: PolicyDecision,
+    principal: AuthenticatedPrincipal,
+    policy_state: PolicyState,
+) -> DecisionEvidence:
+    """Project a :class:`PolicyDecision` into durable evidence.
 
-    The in-process authorization path returns a :class:`PolicyDecision`; the
-    durable §4.2 record is :class:`DecisionEvidence`. Fields the lightweight
-    decision does not carry (principal attributes, gateway id, enforcement mode)
-    are filled with safe, non-authorizing defaults so the stored record is
-    well-formed. The authoritative enforcement mode lives on policy state, not
-    on an individual decision, so evidence records it as ``LOG_ONLY`` unless a
-    richer source is wired.
+    Principal attributes come from the authenticated principal (roles and the
+    verified claim attributes). The enforcement mode and gateway id are the ones
+    the deciding engine reported for this evaluation (carried on an
+    :class:`~ccg.gateway_core.EvaluatedPolicyDecision`), so a mode change racing
+    the call cannot be misrecorded. Only a gateway port that returns a bare
+    :class:`PolicyDecision` falls back to the policy state read just before the
+    call.
     """
+    mode = policy_state.enforcement_mode
+    gateway_id = policy_state.policy_engine_id
+    if isinstance(decision, EvaluatedPolicyDecision):
+        mode = decision.enforcement_mode or mode
+        gateway_id = decision.gateway_id or gateway_id
+    attributes: dict[str, JsonValue] = {
+        "authenticated": principal.authenticated,
+        "roles": sorted(principal.roles),
+    }
+    attributes.update(dict(principal.attributes))
     return DecisionEvidence(
         decision_id=str(uuid4()),
         request_id=decision.request_id,
         correlation_id=decision.correlation_id,
         actor=decision.actor,
-        principal_attributes={},
-        gateway_id="agentcore-gateway",
+        principal_attributes=attributes,
+        gateway_id=gateway_id,
         action_id=decision.action_id,
         target=decision.target_arn,
         decision=decision.decision,
         determining_policy_ids=decision.matched_policy_ids,
         policy_set_version=decision.policy_set_version,
-        enforcement_mode=PolicyEnforcementMode.LOG_ONLY,
+        enforcement_mode=mode,
         validation_errors=(),
         created_at=decision.evaluated_at or datetime.now(timezone.utc),
     )

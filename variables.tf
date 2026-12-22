@@ -125,3 +125,49 @@ variable "enable_voice" {
   type        = bool
   default     = false
 }
+
+variable "assume_role_arn" {
+  description = "Optional IAM role ARN the AWS provider assumes (for example the ccg-deploy role from deploy/bootstrap-role.yaml). null (default) leaves the ambient credentials unchanged."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.assume_role_arn == null || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.assume_role_arn))
+    error_message = "assume_role_arn must be null or an IAM role ARN (arn:aws:iam::<account>:role/<name>)."
+  }
+}
+
+variable "assume_role_external_id" {
+  description = "Optional external ID sent when assuming assume_role_arn. Sensitive; supply via TF_VAR_assume_role_external_id or a workspace variable, never a committed tfvars file. Ignored when assume_role_arn is null."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "enable_console_hosting" {
+  description = "Create the static console hosting (private S3 bucket, CloudFront with OAC, security response headers). Default false. The CSP must be validated against a real next build before use (modules/console-hosting)."
+  type        = bool
+  default     = false
+}
+
+variable "console_origin" {
+  description = "Exact browser origin of the hosted console (https://host[:port]; http only for localhost). Enables exact-origin CORS with credentials on the HTTP API. Empty (default) emits no CORS configuration. Never a wildcard."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.console_origin == "" || can(regex("^(https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|http://localhost)(:[0-9]{1,5})?$", var.console_origin))
+    error_message = "console_origin must be empty or an exact origin: https://host[:port] (or http://localhost[:port]). No wildcard, path or trailing slash."
+  }
+}
+
+variable "cognito_deletion_protection" {
+  description = "Cognito user pool deletion protection. Default ACTIVE is unchanged. Teardown applies INACTIVE first, then sets enable_console = false (docs/TEARDOWN_RUNBOOK.md)."
+  type        = string
+  default     = "ACTIVE"
+
+  validation {
+    condition     = contains(["ACTIVE", "INACTIVE"], var.cognito_deletion_protection)
+    error_message = "cognito_deletion_protection must be ACTIVE or INACTIVE."
+  }
+}

@@ -19,15 +19,15 @@ from ccg.tools import (
 REPO = Path(__file__).resolve().parents[1]
 
 
-def _event(tool, parameters, tags=None):
+def _event(tool, parameters, tags=None, arn="arn:aws:s3:::acme-ccg-demo", resource_type="s3_bucket"):
     return {
         "request_id": "req-1",
         "correlation_id": "corr-1",
         "actor": "admin",
         "tool": tool,
         "target": {
-            "arn": "arn:aws:s3:::acme-ccg-demo",
-            "resource_type": "s3_bucket",
+            "arn": arn,
+            "resource_type": resource_type,
             "tags": tags if tags is not None else {"CCGDemo": "true"},
         },
         "parameters": parameters,
@@ -64,7 +64,8 @@ def test_tool_handler_malformed_event_fails_safely():
 def test_key_rotation_handler_dry_run_default():
     out = key_rotation_handler(
         _event("access_key_rotation", {"identity": "ccg-demo", "old_access_key_id": "AKIAEXAMPLE"},
-               tags={"CCGDemo": "true"})
+               tags={"CCGDemo": "true"}, arn="arn:aws:iam::000000000000:user/ccg-demo",
+               resource_type="iam_user")
     )
     assert out["outcome"] == ToolOutcome.NOOP.value  # dry-run unless confirm=true
     assert "SecretAccessKey" not in str(out)
@@ -147,9 +148,6 @@ def test_package_ships_no_cedar_test_double(built_zip):
         assert "InMemoryCedarGateway" not in classes, name
 
 
-@pytest.mark.skip(
-    reason="TODO issue #80: FakeTokenVerifier still lives in ccg/auth.py and ships; move it to testing.py"
-)
 def test_package_ships_no_fake_token_verifier(built_zip):
     for name, text in _zip_sources(built_zip).items():
         classes = {n.name for n in ast.walk(ast.parse(text)) if isinstance(n, ast.ClassDef)}

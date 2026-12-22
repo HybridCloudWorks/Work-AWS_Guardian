@@ -21,11 +21,12 @@ import json
 import unittest
 
 from ccg.api import AuthenticatedPrincipal, ComplianceApi, UnauthorizedError
-from ccg.auth import FakeTokenVerifier, InvalidTokenError, PrincipalResolver
+from ccg.auth import InvalidTokenError, PrincipalResolver
 from ccg.contracts import (
     Decision,
     Finding,
     FindingStatus,
+    PolicyEnforcementMode,
     RemediationCommand,
     Severity,
     TargetRef,
@@ -40,6 +41,7 @@ from ccg.testing import (
     InMemoryFindingRepository,
     RecordingAuditSink,
 )
+from tests.fakes_auth import STATE_CHANGING_HEADERS, FakeTokenVerifier
 
 NOW = datetime(2026, 9, 15, 12, 0, tzinfo=timezone.utc)
 
@@ -135,7 +137,11 @@ class RuleToolValidationTests(ControlPlaneTestBase):
                 finding_id="finding-sg",
                 rule_id="security-group-open-ingress",
                 source="config",
-                target=TargetRef("arn:aws:ec2:::sg/ccg", "security_group", {"CCGDemo": "true"}),
+                target=TargetRef(
+                    "arn:aws:ec2:us-east-1:111122223333:security-group/sg-0abc123",
+                    "security_group",
+                    {"CCGDemo": "true"},
+                ),
                 severity=Severity.HIGH,
                 title="open ingress",
                 evidence_refs=("config:finding-sg",),
@@ -161,7 +167,7 @@ class RuleToolValidationTests(ControlPlaneTestBase):
             self.command(
                 finding_id="finding-sg",
                 tool="security_group_correction",
-                parameters={"rule_id": "r1", "proposed_cidr": "10.0.0.0/24"},
+                parameters={"rule_id": "ingress-0", "proposed_cidr": "10.0.0.0/24"},
                 idempotency_key="idem-sg",
                 request_id="req-sg",
             ),
@@ -177,6 +183,24 @@ class DecisionEvidenceReadTests(ControlPlaneTestBase):
         self.assertEqual(by_finding[0].decision, Decision.ALLOW)
         by_request = self.api.get_decision_evidence(self.admin, request_id="req-1")
         self.assertEqual(len(by_request), 1)
+
+    def test_evidence_carries_real_principal_attributes_and_mode(self) -> None:
+        principal = AuthenticatedPrincipal(
+            "admin",
+            frozenset({"CCGAdmin", "CCGRemediator"}),
+            attributes=(("issuer", "https://issuer.example/pool"),),
+        )
+        self.api.request_remediation(principal, self.command())
+        record = self.api.get_decision_evidence(principal, finding_id="finding-1")[0]
+        self.assertEqual(record.principal_attributes["roles"], ("CCGAdmin", "CCGRemediator"))
+        self.assertEqual(record.principal_attributes["issuer"], "https://issuer.example/pool")
+        self.assertEqual(record.principal_attributes["authenticated"], True)
+        state = self.policy.current_state()
+        # Mode and gateway id come from the decision the gateway evaluated, not from
+        # the policy-state read made before the call.
+        self.assertEqual(record.enforcement_mode, PolicyEnforcementMode.ACTIVE)
+        self.assertEqual(record.gateway_id, "in-memory-gateway")
+        self.assertEqual(state.policy_engine_id, "test-engine")
 
     def test_unauthenticated_cannot_read_evidence(self) -> None:
         unauth = AuthenticatedPrincipal("admin", frozenset({"CCGAdmin"}), authenticated=False)
@@ -290,7 +314,11 @@ class HttpAdapterCognitoTests(unittest.TestCase):
             {
                 "httpMethod": "POST",
                 "path": "/remediation",
-                "headers": {"authorization": "Bearer admin-token", "x-correlation-id": "corr-xyz"},
+                "headers": {
+                    **STATE_CHANGING_HEADERS,
+                    "authorization": "Bearer admin-token",
+                    "x-correlation-id": "corr-xyz",
+                },
                 "body": json.dumps(
                     {
                         "request_id": "req-9",
@@ -334,7 +362,7 @@ class HttpAdapterCognitoTests(unittest.TestCase):
             {
                 "httpMethod": "POST",
                 "path": "/remediation",
-                "headers": {"authorization": "Bearer admin-token"},
+                "headers": {**STATE_CHANGING_HEADERS, "authorization": "Bearer admin-token"},
                 "body": json.dumps(
                     {
                         "request_id": "req-10",
@@ -368,7 +396,11 @@ class CorrelationPropagationTests(ControlPlaneTestBase):
             {
                 "httpMethod": "POST",
                 "path": "/remediation",
-                "headers": {"authorization": "Bearer admin-token", "x-correlation-id": "hdr-corr"},
+                "headers": {
+                    **STATE_CHANGING_HEADERS,
+                    "authorization": "Bearer admin-token",
+                    "x-correlation-id": "hdr-corr",
+                },
                 "body": json.dumps(
                     {
                         "request_id": "req-h",

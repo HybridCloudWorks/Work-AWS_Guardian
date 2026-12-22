@@ -41,6 +41,12 @@ from datetime import datetime, timezone
 
 from .contracts import Decision, PolicyDecision, RemediationRequest
 
+#: Distinct authorization action for a confirmed (real) access-key rotation.
+#: No permit exists for it anywhere (ADR-0004), so it is denied by default and
+#: additionally forbidden. Dry-run rotation stays on ``access_key_rotation``.
+ACTION_ACCESS_KEY_ROTATION_CONFIRMED = "access_key_rotation_confirmed"
+_TOOL_ACCESS_KEY_ROTATION = "access_key_rotation"
+
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
@@ -94,6 +100,30 @@ def to_cedar_action_id(tool_name: str) -> str:
         # -> 'AgentCore::Action::"RemediationTarget___s3_encryption_enablement"'
     """
     return f'{CEDAR_ACTION_PREFIX}"{CEDAR_TARGET_NAME}___{tool_name}"'
+
+
+def is_confirmed_rotation(request: RemediationRequest) -> bool:
+    """True when the request asks for a real (non dry-run) access-key rotation.
+
+    Fail-closed: any ``confirm`` value other than absent or exactly ``False``
+    (for example ``True``, ``"true"``, ``1`` or ``None``) counts as confirmed.
+    """
+    if request.tool != _TOOL_ACCESS_KEY_ROTATION:
+        return False
+    params = request.parameters
+    return "confirm" in params and params["confirm"] is not False
+
+
+def authorization_action_name(request: RemediationRequest) -> str:
+    """Tool-level action name the request must be authorized against."""
+    if is_confirmed_rotation(request):
+        return ACTION_ACCESS_KEY_ROTATION_CONFIRMED
+    return request.tool
+
+
+def cedar_action_id_for_request(request: RemediationRequest) -> str:
+    """Full Cedar action ID the request must be authorized against."""
+    return to_cedar_action_id(authorization_action_name(request))
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +187,10 @@ def _cloudtrail_disable(ctx: AuthzContext) -> bool:
     return ctx.request.tool == "disable_cloudtrail"
 
 
+def _confirmed_access_key_rotation(ctx: AuthzContext) -> bool:
+    return is_confirmed_rotation(ctx.request)
+
+
 FORBID_RULES: tuple[Rule, ...] = (
     Rule("always-deny-unregistered-tool", Decision.DENY, "unregistered tool", _is_unregistered),
     Rule("always-deny-production-target", Decision.DENY, "production target is forbidden", _is_production),
@@ -168,6 +202,12 @@ FORBID_RULES: tuple[Rule, ...] = (
         Decision.DENY,
         "CloudTrail disablement is forbidden",
         _cloudtrail_disable,
+    ),
+    Rule(
+        "always-deny-confirmed-access-key-rotation",
+        Decision.DENY,
+        "confirmed access-key rotation has no permit (ADR-0004)",
+        _confirmed_access_key_rotation,
     ),
 )
 
@@ -220,7 +260,7 @@ def decide(
         request_id=request.request_id,
         correlation_id=request.correlation_id,
         actor=request.actor,
-        action_id=to_cedar_action_id(request.tool),
+        action_id=cedar_action_id_for_request(request),
         target_arn=request.target.arn,
         matched_policy_ids=outcome.matched,
         policy_set_version=policy_set_version,

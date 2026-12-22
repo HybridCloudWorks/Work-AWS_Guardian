@@ -45,7 +45,7 @@ Parameters:
     MinLength: 16
     MaxLength: 128
     AllowedPattern: "^[A-Za-z0-9+=,.@:/_-]{16,128}$"
-    ConstraintDescription: 16-128 characters from A-Z a-z 0-9 + = , . @ : / _ -
+    ConstraintDescription: "16-128 characters from A-Z a-z 0-9 + = , . @ : / _ -"
     Description: >-
       Random value (16+ chars) required on AssumeRole (sts:ExternalId). No
       default. It is a confused-deputy guard, not a secret store: it is visible

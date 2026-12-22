@@ -92,7 +92,10 @@ permit(
 };
 
 // --- Permit: access-key rotation ---
-// Dry-run unless confirm=true (enforced in the tool Lambda, not in Cedar).
+// DRY-RUN ONLY. A request with confirm=true is authorized as the distinct action
+// RemediationTarget___access_key_rotation_confirmed, which deliberately has NO
+// permit anywhere (default deny) and is also forbidden in guardrails.cedar.
+// Never add a permit for it (ADR-0004; enforced by validate_policy_baseline.py).
 //
 // PLACEHOLDER action ID — replace after first deploy:
 //   AgentCore::Action::"RemediationTarget___access_key_rotation"

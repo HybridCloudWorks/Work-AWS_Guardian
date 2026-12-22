@@ -81,3 +81,15 @@ variable "lambda_package_hash" {
   type        = string
   default     = ""
 }
+
+variable "gateway_execution_role_arn" {
+  description = "ARN of the AgentCore Gateway execution role. When set, it becomes the only principal in each tool Lambda resource policy. Empty falls back to the bedrock-agentcore service principal scoped by source_account."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.gateway_execution_role_arn == "" || can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.gateway_execution_role_arn))
+    error_message = "gateway_execution_role_arn must be empty or an IAM role ARN."
+  }
+}
+

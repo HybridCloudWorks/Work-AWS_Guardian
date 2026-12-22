@@ -14,25 +14,38 @@ from .contracts import (
     DecisionEvidence,
     InvocationResult,
     PolicyDecision,
+    PolicyEnforcementMode,
     RemediationRequest,
 )
-from .gateway_core import GatewayInvocationSkeleton, ToolHandler
+from .gateway_core import EvaluatedPolicyDecision, GatewayInvocationSkeleton, ToolHandler
 
 # Re-exported for existing test imports; defined in the packaged ccg.inmemory.
-from .inmemory import InMemoryFindingRepository, RecordingAuditSink
+from .inmemory import (
+    InMemoryDiscoveryRunStore,
+    InMemoryFindingRepository,
+    InMemoryIdempotencyStore,
+    InMemoryPolicyGenerationStore,
+    InMemoryToolOutcomeLedger,
+    RecordingAuditSink,
+)
 from .observability import MetricSink
 from .ports import (
     AuditSink,
     DecisionEvidenceRepository,
     DiscoverySource,
     GatewayInvocationPort,
+    IdempotencyStore,
 )
 
 __all__ = [
     "FailingDiscoverySource",
     "InMemoryCedarGateway",
     "InMemoryDecisionEvidenceRepository",
+    "InMemoryDiscoveryRunStore",
     "InMemoryFindingRepository",
+    "InMemoryIdempotencyStore",
+    "InMemoryPolicyGenerationStore",
+    "InMemoryToolOutcomeLedger",
     "RecordingAuditSink",
     "StaticDiscoverySource",
 ]
@@ -66,9 +79,15 @@ class InMemoryDecisionEvidenceRepository(DecisionEvidenceRepository):
 
 
 class StaticDiscoverySource(DiscoverySource):
-    def __init__(self, name: str, signals: Iterable) -> None:
+    def __init__(
+        self, name: str, signals: Iterable, examined_arns: Iterable[str] = ()
+    ) -> None:
         self.name = name
         self._signals = tuple(signals)
+        self._examined = frozenset(examined_arns)
+
+    def examined_resources(self) -> frozenset[str]:
+        return self._examined
 
     def collect(self, correlation_id: str):
         return self._signals
@@ -99,8 +118,11 @@ class InMemoryCedarGateway(GatewayInvocationPort):
         *,
         permit_active: bool = False,
         metrics: MetricSink | None = None,
+        idempotency_store: IdempotencyStore | None = None,
+        gateway_id: str = "in-memory-gateway",
     ) -> None:
-        self._skeleton = GatewayInvocationSkeleton(audit_sink, metrics)
+        self._skeleton = GatewayInvocationSkeleton(audit_sink, metrics, idempotency_store)
+        self._gateway_id = gateway_id
         self._permit_active = permit_active
         self._policy_version = "permits-inactive"
 
@@ -117,9 +139,20 @@ class InMemoryCedarGateway(GatewayInvocationPort):
     def _evaluate(self, request: RemediationRequest) -> PolicyDecision:
         # Delegate to the shared authz engine so the double enforces exactly the
         # same forbid-overrides-permit ordering the console/API rely on.
-        return decide(
+        decision = decide(
             request,
             permit_active=self._permit_active,
             registered_tools=self._skeleton.registered_tools,
             policy_set_version=self._policy_version,
         )
+        return EvaluatedPolicyDecision(
+            **{name: getattr(decision, name) for name in PolicyDecision.__dataclass_fields__},
+            enforcement_mode=(
+                PolicyEnforcementMode.ACTIVE
+                if self._permit_active
+                else PolicyEnforcementMode.LOG_ONLY
+            ),
+            gateway_id=self._gateway_id,
+        )
+
+

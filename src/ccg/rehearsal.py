@@ -44,6 +44,7 @@ from .contracts import (
     PolicyActivationRequest,
     RemediationCommand,
     Severity,
+    ToolOutcome,
 )
 from .discovery import DiscoveryCoordinator
 from .finding_rules import tool_for_rule
@@ -65,6 +66,7 @@ from .seed import (
 )
 from .testing import (
     InMemoryDecisionEvidenceRepository,
+    InMemoryDiscoveryRunStore,
     InMemoryFindingRepository,
     RecordingAuditSink,
     StaticDiscoverySource,
@@ -269,14 +271,19 @@ def run_rehearsal(*, with_voice: bool = False) -> RehearsalResult:
     api = ComplianceApi(
         gateway=gateway, policy=policy, findings=repo, decision_evidence=evidence_repo
     )
-    reconciler = ReconciliationService(repo, audit)
+    run_store = InMemoryDiscoveryRunStore()
+    reconciler = ReconciliationService(repo, audit, run_store=run_store)
     admin = AuthenticatedPrincipal(actor="admin", roles=frozenset({"CCGAdmin", "CCGRemediator"}))
 
     # 2. Discovery over all seeded scenarios in one run (correlation propagated).
     t0 = datetime(2026, 9, 15, 12, 0, tzinfo=timezone.utc)
     signals = [_signal(scenario, plan, t0 + timedelta(seconds=i)) for i, (scenario, plan) in enumerate(plans)]
     DiscoveryCoordinator(
-        [StaticDiscoverySource("config", signals)], repo, audit, metrics=metrics
+        [StaticDiscoverySource("config", signals)],
+        repo,
+        audit,
+        metrics=metrics,
+        run_store=run_store,
     ).run(CORRELATION_ID)
 
     findings_by_rule: dict[str, Finding] = {f.rule_id: f for f in repo.list_findings()}
@@ -335,7 +342,9 @@ def run_rehearsal(*, with_voice: bool = False) -> RehearsalResult:
 
         allowed = api.request_remediation(admin, command(scenario, plan, finding))
         tool_result = allowed.tool_result
-        tool_executions = 1 if (tool_result and tool_result.changed) else 0
+        tool_executions = (
+            1 if (tool_result and tool_result.outcome == ToolOutcome.APPLIED) else 0
+        )
         if tool_result is not None:
             reconciler.record_tool_outcome(finding.finding_id, tool_result.outcome, rec_ctx)
 
@@ -365,7 +374,15 @@ def run_rehearsal(*, with_voice: bool = False) -> RehearsalResult:
     #    The confirming run's evidence (run ID + matching correlation) is what
     #    authorizes each resolution (M1 / CCG-REQ-042).
     confirming_run = DiscoveryCoordinator(
-        [StaticDiscoverySource("config", [])], repo, audit, metrics=metrics
+        [
+            StaticDiscoverySource(
+                "config", [], examined_arns=[scenario.target.arn for scenario, _ in plans]
+            )
+        ],
+        repo,
+        audit,
+        metrics=metrics,
+        run_store=run_store,
     ).run(f"{CORRELATION_ID}-2")
     resolved_evidence: list[ScenarioEvidence] = []
     for evidence in scenario_evidence:
@@ -376,8 +393,7 @@ def run_rehearsal(*, with_voice: bool = False) -> RehearsalResult:
                 correlation_id=f"{CORRELATION_ID}-2",
                 request_id=f"reconcile-{evidence.scenario_id}",
             ),
-            run=confirming_run,
-            drift_still_present=False,
+            run_id=confirming_run.run_id,
         )
         final: Finding = repo.get(evidence.finding_id)  # type: ignore[assignment]
         resolved_evidence.append(
@@ -488,3 +504,4 @@ def main(*, with_voice: bool = True) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

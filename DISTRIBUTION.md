@@ -26,7 +26,32 @@ discovery Lambda and schedule (`enable_discovery`), the remediation tool Lambdas
 (`enable_remediation_tools`), the Gateway and policy engine
 (`enable_agentcore_gateway`), the console API and its Cognito user pool and
 app client (`enable_console`; the pool is created only when `enable_console =
-true`, task 8.10), and the voice adapter (`enable_voice`).
+true`, task 8.10), the voice adapter (`enable_voice`), and the static console
+hosting (`enable_console_hosting`: private S3 bucket, CloudFront `PriceClass_100`
+with Origin Access Control, and a security response headers policy).
+
+The audit bucket is **append-only in shape, not immutable**. Its bucket policy
+denies the five application roles (`discovery`, `tool-exec`, `ctrl-plane`,
+`audit-reader`, `api`) `s3:DeleteObject`, `s3:DeleteObjectVersion`, any
+`s3:PutObject` without `If-None-Match` (so an existing key cannot be
+overwritten), and changes to the bucket policy, versioning and lifecycle. It does
+not stop an account administrator or the deploy role, and there is no S3 Object
+Lock. Lifecycle expiration still deletes objects after 30 days, because the S3
+service performs it.
+
+## Teardown summary
+
+The full procedure is `docs/TEARDOWN_RUNBOOK.md`. Two resources block a plain
+destroy, and the order matters:
+
+1. Set `cognito_deletion_protection = "INACTIVE"` and apply **before** setting
+   `enable_console = false`. Otherwise the destroy of the Cognito user pool
+   fails.
+2. Set `enable_findings_deletion_protection = false` and apply.
+3. Empty the versioned audit bucket, **including every object version and delete
+   marker**, as a human operator or the deploy role (the application roles are
+   denied deletion). Removing current objects alone is not enough.
+4. Flip the remaining `enable_*` flags off and run the reviewed destroy.
 
 Everything above is derived from reading `main.tf` and `variables.tf`; it has not
 been confirmed by a live apply.
@@ -72,16 +97,24 @@ CloudTrail is also a discovery source where used. Without these services,
 
 3. **Point Terraform at the role without editing `main.tf`.** `main.tf` already
    declares the default `provider "aws"`; do **not** add a second default provider
-   block. Use environment configuration instead: an AWS CLI profile in
-   `~/.aws/config` with `role_arn`, `external_id`, and `source_profile` (or
-   `credential_source`), then `export AWS_PROFILE=<profile>`. Keep the external ID
-   in that local file or a CI secret store, never in committed HCL or `.tfvars`.
-   A module variable for the role ARN and external ID (as a `sensitive` variable)
-   is **not implemented yet**; it is tracked in issue #87. HCP Terraform OIDC
-   dynamic credentials (`TFC_AWS_PROVIDER_AUTH`, `TFC_AWS_RUN_ROLE_ARN`) use a
+   block. Two options:
+   - **Module inputs (issue #87):** set `assume_role_arn` to the `ccg-deploy` role
+     ARN and supply the external ID through the `sensitive`
+     `assume_role_external_id` variable, for example
+     `export TF_VAR_assume_role_external_id=...` or a sensitive HCP workspace
+     variable. The provider then emits an `assume_role` block. `assume_role_arn`
+     is validated as an IAM role ARN; leaving it `null` (the default) keeps the
+     ambient credential chain unchanged.
+   - **Environment configuration:** an AWS CLI profile in `~/.aws/config` with
+     `role_arn`, `external_id`, and `source_profile` (or `credential_source`),
+     then `export AWS_PROFILE=<profile>`.
+
+   Either way, keep the external ID in a local file, environment variable or CI
+   secret store, never in committed HCL or `.tfvars`. HCP Terraform OIDC dynamic
+   credentials (`TFC_AWS_PROVIDER_AUTH`, `TFC_AWS_RUN_ROLE_ARN`) use a
    web-identity trust; the bootstrap template trusts an IAM role through
-   `sts:AssumeRole` and does not create an OIDC trust, so that path is also
-   pending #87.
+   `sts:AssumeRole` and does not create an OIDC trust, so an OIDC trust for the
+   deploy role is still not provided.
    No backend is baked in: copy `backend.tf.example` to `backend.tf` (gitignored)
    and pick a backend.
 
@@ -152,7 +185,8 @@ CCG execution roles the module creates, not by the deploy role.
 ## Pre-distribution checklist (not yet done)
 
 - [ ] Derive and finalize the deploy-role action list from a sandbox apply/destroy (#78).
-- [ ] Add a sensitive role-ARN/external-ID path for the provider, and an OIDC option if wanted (#87).
+- [x] Add a sensitive role-ARN/external-ID path for the provider (#87: `assume_role_arn`, `assume_role_external_id`). An OIDC trust for the deploy role is still open.
+- [ ] Validate the console CSP (`modules/console-hosting`) against a real `next build` in a browser before enabling `enable_console_hosting`.
 - [ ] Lambda packaging: modules reference a locally built package; confirm the Python 3.15 runtime is available in the deploy region (ADR-0008) before a consumable release.
 - [ ] Tag a module version per [`docs/RELEASE_POLICY.md`](docs/RELEASE_POLICY.md).
 - [ ] Verify each `enable_*` path applies cleanly in a real sandbox.

@@ -295,7 +295,7 @@ class SharedGatewayMatrixTests(unittest.TestCase):
                 # audit trail: gateway.decision then remediation.execution on ALLOW
                 self.assertEqual(
                     [e.event_type for e in driver.audit.events],
-                    ["gateway.decision", "remediation.execution"],
+                    ["gateway.decision", "execution.started", "remediation.execution"],
                 )
                 decision_event = driver.audit.events[0]
                 self.assertEqual(

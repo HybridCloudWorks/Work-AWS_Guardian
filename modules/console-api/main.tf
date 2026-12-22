@@ -18,7 +18,7 @@ locals {
 # gated behind `enable_console` (default false), so a default apply creates no
 # authentication surface. The pool has deletion protection ACTIVE: before
 # flipping enable_console back to false (which plans a pool destroy), apply
-# deletion_protection = "INACTIVE" first (teardown runbook, design §7).
+# cognito_deletion_protection = "INACTIVE" first (teardown runbook, design §7).
 #
 # PREREQUISITES (gate-0.2 before enabling):
 #   - Console acceptance scenarios ACC-01 through ACC-11 must be demonstrable.
@@ -61,7 +61,7 @@ resource "aws_cognito_user_pool" "poc" {
 
   # Delete protection prevents accidental teardown during a demo; disable
   # explicitly in the teardown plan (design §7 / task 6.5).
-  deletion_protection = "ACTIVE"
+  deletion_protection = var.cognito_deletion_protection
 
   tags = {
     Component = "console-api"
@@ -120,6 +120,12 @@ resource "aws_lambda_function" "api" {
       AUDIT_BUCKET_NAME   = var.audit_bucket_name
       LOG_GROUP_NAME      = var.log_group_name
       USER_POOL_ID        = aws_cognito_user_pool.poc[0].id
+      # Claims re-asserted by ccg.auth.AuthConfig.from_env on every request
+      # (issue #80). Missing or invalid values make the handler deny.
+      CCG_AUTH_ISSUER             = "https://${aws_cognito_user_pool.poc[0].endpoint}"
+      CCG_AUTH_CLIENT_ID          = aws_cognito_user_pool_client.console[0].id
+      CCG_AUTH_TOKEN_USE          = var.auth_token_use
+      CCG_AUTH_CLOCK_SKEW_SECONDS = tostring(var.auth_clock_skew_seconds)
     }
   }
 
@@ -140,6 +146,20 @@ resource "aws_apigatewayv2_api" "console" {
   name          = "${var.name_prefix}-console-api"
   protocol_type = "HTTP"
   description   = "CCG POC authenticated console API."
+
+  # Exact-origin CORS (issue #89). Only emitted when console_origin is set. No
+  # wildcard origin is possible (variable validation), and credentials are
+  # allowed only because the origin is exact.
+  dynamic "cors_configuration" {
+    for_each = var.console_origin != "" ? [var.console_origin] : []
+    content {
+      allow_origins     = [cors_configuration.value]
+      allow_methods     = ["GET", "POST", "OPTIONS"]
+      allow_headers     = ["authorization", "content-type", "x-ccg-request-id"]
+      allow_credentials = true
+      max_age           = 600
+    }
+  }
 }
 
 # GROUP ENFORCEMENT (issue #80): an HTTP API JWT authorizer validates issuer,

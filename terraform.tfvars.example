@@ -37,3 +37,16 @@ enable_voice             = false  # Nova Sonic read-only adapter (gate 0.3)
 # because forbids are enforced. Enforcement requires a later ENFORCE-mode
 # activation with a default-deny policy set.
 enable_agentcore_gateway = false
+
+# --- Console hosting and CORS (default off) ---------------------------------
+enable_console_hosting = false # S3 + CloudFront (PriceClass_100) + CSP headers
+# Exact console origin for CORS on the HTTP API; no wildcard. Empty = no CORS.
+console_origin = "" # e.g. "https://d111111abcdef8.cloudfront.net"
+
+# Teardown: set "INACTIVE" and apply BEFORE enable_console = false.
+cognito_deletion_protection = "ACTIVE"
+
+# --- Optional provider role assumption (issue #87) ---------------------------
+# null keeps the ambient credential chain. Never put the external ID in this
+# file; use: export TF_VAR_assume_role_external_id=...
+# assume_role_arn = "arn:aws:iam::<account-id>:role/ccg-deploy"

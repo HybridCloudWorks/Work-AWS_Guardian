@@ -39,6 +39,8 @@ from .tools import (
     TOOL_S3_ENCRYPTION,
     TOOL_SECURITY_GROUP,
     TOOL_TAGGING,
+    ToolInputError,
+    bind_parameters_to_target,
 )
 
 
@@ -106,6 +108,7 @@ def validate_command_against_rule(
     rule_id: str,
     tool: str,
     parameters: Mapping[str, object],
+    target_arn: str | None = None,
 ) -> None:
     """Reject a command whose tool/params are inconsistent with the finding.
 
@@ -113,6 +116,12 @@ def validate_command_against_rule(
 
     * ``tool`` must be exactly the tool mapped to the finding's ``rule_id``.
     * every key in ``parameters`` must be in that tool's bounded allow-list.
+    * ``confirm``, when present for access-key rotation, must be a boolean.
+    * when ``target_arn`` (the server-resolved target) is supplied, the bound
+      parameters ``identity``, ``old_access_key_id`` and ``rule_id`` must agree
+      with it, using the same binding as the tool layer. Callers that resolve
+      a target should pass it; omitting it skips only the binding check, and
+      the tool layer still enforces it.
 
     Raises :class:`FindingRuleError` (``VALIDATION_ERROR`` semantics) on any
     mismatch. Does not mutate anything and makes no Gateway call.
@@ -129,3 +138,10 @@ def validate_command_against_rule(
         raise FindingRuleError(
             f"parameters {unexpected} are not permitted for tool '{expected_tool}'"
         )
+    if expected_tool == TOOL_ACCESS_KEY_ROTATION and not isinstance(parameters.get("confirm", False), bool):
+        raise FindingRuleError("parameter 'confirm' must be a boolean")
+    if target_arn is not None:
+        try:
+            bind_parameters_to_target(expected_tool, target_arn, parameters)  # type: ignore[arg-type]
+        except ToolInputError as exc:
+            raise FindingRuleError(str(exc)) from exc
