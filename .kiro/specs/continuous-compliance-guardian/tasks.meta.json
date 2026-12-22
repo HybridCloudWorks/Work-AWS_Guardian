@@ -704,6 +704,18 @@
         "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
         "timestamp": 1797900213885
       }
+    ],
+    "9.11 Make the mandatory Cedar validation pass for real (issue #79)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797903398010
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797903455965
+      }
     ]
   }
 }

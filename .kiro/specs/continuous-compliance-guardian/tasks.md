@@ -428,6 +428,12 @@ The owner approved work on all open issues. Live-AWS items (#75, #76, #77, #91, 
       - #89: offline resolved except the CSP, which must be validated against a real `next build` and the deployed CloudFront headers; keep open until then.
       - #90: open until the first CI runs of `security-scans.yml`, Scorecard and dependency review. Evidence so far: `npm audit` 0 vulnerabilities, actionlint and zizmor clean.
       - #91: open, human/live. Needs the deployed sandbox and written rules of engagement from a named authority before any test.
+- [x] 9.11 Make the mandatory Cedar validation pass for real (issue #79)
+  - The first real Cedar CLI 4.16.0 run in PR #96 CI failed: `policies/ccg-schema.cedarschema` is a JSON-format schema but `scripts/validate_cedar.sh` passes `--schema-format cedar`. Use the correct format (or convert the schema to Cedar syntax and keep the JSON as the source of record, documented), then fix every genuine validation error the CLI reports by making policies stricter or the schema more precise. Never add a permit, loosen a forbid, remove placeholders, or change enforcement modes. Keep `scripts/validate_policy_baseline.py` and its tests passing.
+  - **Exit:** the `python` CI job's mandatory Cedar step passes on PR #96.
+  - **Done:** root cause was only the flag. `policies/ccg-schema.cedarschema` is JSON, so `scripts/validate_cedar.sh` now passes `--schema-format json` (commit decc737; file not renamed, no references changed). No policy, schema, placeholder or enforcement-mode change was needed: the CLI reported no errors or warnings for either policy file, so nothing was loosened and no permit was added. Local Rust was not installed; iterated via CI. Commands: `git commit` + `git push origin hardening-phase9` (exit 0); `gh pr checks 96 --watch` (exit 0, python pass in 1m58s, run 50946696728 job 157275824859). CI log: `cedar CLI found: cedar-policy-cli 4.16.0`; `[INFO] Validating guardrails.cedar... policy set validation passed, no errors or warnings`; `[OK] guardrails.cedar passed validation`; `[OK] remediation-permits.cedar passed validation`; `All Cedar policy files passed schema validation`; the script exited 0 (the <GATEWAY_ARN> placeholder [WARN] remains, as intended). Local in .venv (Python 3.15.2): `python scripts/validate_policy_baseline.py` -> `policy baseline static safety checks passed` (exit 0); `pytest tests/test_policy_baseline.py tests/test_authz.py tests/test_policy_scenarios.py -q` -> 129 passed (exit 0).
+  - **Done:** the only defect was the flag. `policies/ccg-schema.cedarschema` is JSON, so `scripts/validate_cedar.sh` now passes `--schema-format json` (commit decc737; file not renamed, no references changed). The CLI then reported no errors or warnings for either policy file, so no policy or schema change was needed: no permit added, no forbid loosened, placeholders and enforcement modes untouched. Rust was not installed locally; iterated via CI. Commands: `git commit` and `git push origin hardening-phase9` (exit 0); `gh pr checks 96 --watch` (exit 0; `python` pass in 1m58s, run 50946696728, job 157275824859). CI log: `cedar CLI found: cedar-policy-cli 4.16.0`; `Validating guardrails.cedar... policy set validation passed, no errors or warnings`; `[OK] guardrails.cedar passed validation`; `[OK] remediation-permits.cedar passed validation`; `All Cedar policy files passed schema validation`; step exit 0 (the `<GATEWAY_ARN>` placeholder `[WARN]` remains, as intended). Local in .venv (Python 3.15.2): `python scripts/validate_policy_baseline.py` printed `policy baseline static safety checks passed` (exit 0); `pytest tests/test_policy_baseline.py tests/test_authz.py tests/test_policy_scenarios.py -q` gave 129 passed (exit 0).
+  - _Requirements: CCG-REQ-010, CCG-REQ-011, CCG-REQ-020_
 ## Task Dependency Graph
 
 ```json
@@ -445,7 +451,7 @@ The owner approved work on all open issues. Live-AWS items (#75, #76, #77, #91, 
     { "id": 9, "tasks": ["8.5"] },
     { "id": 10, "tasks": ["8.12"] },
     { "id": 11, "tasks": ["9.1", "9.2", "9.3", "9.6", "9.8"] },
-    { "id": 12, "tasks": ["9.4", "9.5", "9.7", "9.9"] },
+    { "id": 12, "tasks": ["9.4", "9.5", "9.7", "9.9", "9.11"] },
     { "id": 13, "tasks": ["9.10"] },
     { "id": 14, "tasks": ["7.8"] },
     { "id": 15, "tasks": ["7.9"] }
