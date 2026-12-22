@@ -18,9 +18,10 @@
 #   - When CEDAR_EXPECTED_VERSION is set (CI sets it from CEDAR_CLI_VERSION), the
 #     installed CLI version must match it exactly, otherwise exit 1.
 #
-# Schema format: policies/ccg-schema.cedarschema is in the human-readable Cedar
-# schema syntax, so validation passes `--schema-format cedar` (the CLI default,
-# stated explicitly). The earlier `--schema-format cedar` was wrong for this file.
+# Schema format: policies/ccg-schema.cedarschema holds a JSON-format Cedar schema
+# (it starts with `{ "AgentCore": {`), so validation passes `--schema-format json`.
+# Passing `--schema-format cedar` fails to parse it. The file keeps its name to
+# avoid changing every reference; the format is stated explicitly here.
 ## Expected files (relative to repo root):
 #   policies/guardrails.cedar
 #   policies/remediation-permits.cedar
@@ -86,7 +87,7 @@ validate_policy() {
   echo "[INFO] Validating ${label}..."
   if cedar validate \
        --schema "${SCHEMA}" \
-       --schema-format cedar \
+       --schema-format json \
        --policies "${policy_file}" 2>&1; then
     echo "[OK]   ${label} passed validation."
   else
