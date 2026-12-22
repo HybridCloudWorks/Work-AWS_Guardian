@@ -445,6 +445,36 @@ run "console_hosting_enabled_headers" {
   }
 }
 
+run "console_hosting_versioning_lifecycle_logging" {
+  command = plan
+
+  module {
+    source = "./modules/console-hosting"
+  }
+
+  variables {
+    name_prefix            = "ccg-poc"
+    enable_console_hosting = true
+    enable_access_logging  = true
+    access_log_bucket_name = "ccg-poc-audit-example"
+  }
+
+  assert {
+    condition     = aws_s3_bucket_versioning.site[0].versioning_configuration[0].status == "Enabled"
+    error_message = "Triage 10.1: the site bucket must be versioned (CKV_AWS_21)."
+  }
+
+  assert {
+    condition     = anytrue([for r in aws_s3_bucket_lifecycle_configuration.site[0].rule : r.status == "Enabled" && length(r.noncurrent_version_expiration) == 1])
+    error_message = "Triage 10.1: noncurrent site versions must expire (CKV2_AWS_61)."
+  }
+
+  assert {
+    condition     = aws_s3_bucket_logging.site[0].target_prefix == "log/console/" && aws_s3_bucket_logging.site[0].target_bucket == "ccg-poc-audit-example"
+    error_message = "Triage 10.1: site access logs must go to the audit bucket under log/console/ (CKV_AWS_18)."
+  }
+}
+
 run "console_hosting_connect_src_self_only_without_api" {
   command = plan
 

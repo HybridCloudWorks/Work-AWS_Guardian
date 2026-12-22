@@ -82,3 +82,22 @@ Existing related tests: `tests/storage_retention.tftest.hcl`, `tests/iam_negativ
 - Pin the Cedar CLI and remove `CEDAR_SOFT_SKIP` (issue #79).
 - SHA-pin actions and add release checksums (issue #88).
 - Confirm every tool version against its upstream before adoption.
+
+## 7. Checkov suppressions (task 10.1, issue #90)
+
+Checkov 3.4.15 (the CI pin) reported 15 failed checks on the repository root. Three were fixed in `modules/console-hosting` (CKV_AWS_21 versioning, CKV2_AWS_61 lifecycle for noncurrent versions, CKV_AWS_18 access logging to the audit bucket under `log/console/`; the audit bucket policy lists the site bucket pattern as an extra log source and its 30-day lifecycle expires the logs). The 12 findings below are suppressed inline with `#checkov:skip=<ID>:<reason>` on the resource. Every suppression is reviewed by owner (approved 2026-12-21) and expires 2027-03-21; re-triage before that date.
+
+| ID | Resource | Reason | Reviewer | Expiry |
+|---|---|---|---|---|
+| CKV_AWS_119 | `modules/findings-store` `aws_dynamodb_table.drift` | AWS-managed key, no customer-managed KMS key (ADR-0003). SSE is enabled. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV_AWS_158 | `modules/observability` `aws_cloudwatch_log_group.app` | Default service encryption, no CMK (ADR-0003). | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV_AWS_338 | `modules/observability` `aws_cloudwatch_log_group.app` | 7-day log retention rule (cost-and-poc); Checkov expects 1 year. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV_AWS_144 | `modules/audit-storage` `aws_s3_bucket.audit` | No cross-region replication in the POC (cost rule). | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV_AWS_144 | `modules/console-hosting` `aws_s3_bucket.site` | No cross-region replication; site is a rebuildable artifact. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV_AWS_145 | `modules/audit-storage` `aws_s3_bucket.audit` | AES256 with AWS-managed keys (ADR-0003); bucket policy pins AES256. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV_AWS_145 | `modules/console-hosting` `aws_s3_bucket.site` | AES256 with AWS-managed keys (ADR-0003). | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV2_AWS_62 | `modules/audit-storage` `aws_s3_bucket.audit` | No event notifications needed; objects are read explicitly. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV2_AWS_62 | `modules/console-hosting` `aws_s3_bucket.site` | No event notifications needed for a static site bucket. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV2_AWS_42 | `modules/console-hosting` `aws_cloudfront_distribution.site` | No registered domain, so no custom domain or ACM certificate. With the default `cloudfront.net` certificate the minimum TLS version is not configurable; HTTPS redirect and HSTS are set. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV2_AWS_47 | `modules/console-hosting` `aws_cloudfront_distribution.site` | AWS WAF is out of the POC budget (cost rule); static read-only site with a private origin. | owner (approved 2026-12-21) | 2027-03-21 |
+| CKV_AWS_356 | `modules/iam-policies` `aws_iam_policy_document.discovery` | `*` only on read-only config/securityhub/cloudtrail Describe/Get/List/LookupEvents actions, which do not support resource-level permissions ([Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference.html)), and on the explicit Deny boundary. All writes are ARN-scoped. | owner (approved 2026-12-21) | 2027-03-21 |

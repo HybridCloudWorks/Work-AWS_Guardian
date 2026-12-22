@@ -38,10 +38,78 @@ resource "aws_s3_bucket" "site" {
   # delete a non-empty bucket. (Contrast with the versioned audit bucket.)
   force_destroy = true
 
+  # Triaged Checkov findings (recorded in docs/security/SECURITY_ASSESSMENT_PLAN.md, section 7):
+  #checkov:skip=CKV_AWS_144:No cross-region replication in the POC (cost rule); the site is a rebuildable artifact, not evidence.
+  #checkov:skip=CKV_AWS_145:AES256 with AWS-managed keys by design (ADR-0003, no customer-managed KMS key in the POC).
+  #checkov:skip=CKV2_AWS_62:No event notifications are needed for a static site bucket.
+
   tags = {
     Component = "console-hosting"
     CCGDemo   = "true"
   }
+}
+
+# Versioning (CKV_AWS_21): lets a bad console deploy be rolled back by
+# restoring the previous object version. Old versions are expired by the
+# lifecycle rule below so storage stays within the POC cost rules.
+resource "aws_s3_bucket_versioning" "site" {
+  count  = local.enabled ? 1 : 0
+  bucket = aws_s3_bucket.site[0].id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# Lifecycle (CKV2_AWS_61). Current site objects are never expired; only
+# displaced versions, delete markers and failed multipart uploads are cleaned.
+resource "aws_s3_bucket_lifecycle_configuration" "site" {
+  count  = local.enabled ? 1 : 0
+  bucket = aws_s3_bucket.site[0].id
+
+  # Versioning must be on before noncurrent-version rules are accepted.
+  depends_on = [aws_s3_bucket_versioning.site]
+
+  rule {
+    id     = "expire-noncurrent-site-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.noncurrent_version_expiration_days
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  rule {
+    id     = "cleanup-expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+}
+
+# Server access logging (CKV_AWS_18). Delivered to the audit bucket under the
+# log/console/ prefix (no second always-on log bucket, POC cost rule). The audit
+# bucket policy authorizes this bucket as an additional log source and its
+# 30-day lifecycle expires the logs. Off unless the root passes the audit bucket.
+resource "aws_s3_bucket_logging" "site" {
+  count = local.enabled && var.enable_access_logging ? 1 : 0
+
+  # NOTE: the audit bucket policy (other module) must already allow delivery.
+  # A module-level depends_on would form a cycle with the audit module input,
+  # so on a first apply re-run if S3 rejects the target before the policy lands.
+  bucket        = aws_s3_bucket.site[0].id
+  target_bucket = var.access_log_bucket_name
+  target_prefix = "log/console/"
 }
 
 resource "aws_s3_bucket_public_access_block" "site" {
@@ -129,6 +197,9 @@ resource "aws_cloudfront_response_headers_policy" "security" {
 
 resource "aws_cloudfront_distribution" "site" {
   count = local.enabled ? 1 : 0
+
+  #checkov:skip=CKV2_AWS_42:A custom domain and ACM certificate need a registered domain the POC does not have. The default cloudfront.net certificate is used; CloudFront fixes its minimum TLS version for that certificate and minimum_protocol_version is only configurable with a custom certificate. HTTPS is still forced (redirect-to-https) and HSTS is set.
+  #checkov:skip=CKV2_AWS_47:AWS WAF (web ACL) is out of the POC budget (cost rule); the site is static, read-only and behind a private origin.
 
   enabled             = true
   comment             = "${var.name_prefix} CCG console"

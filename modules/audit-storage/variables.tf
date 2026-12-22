@@ -18,3 +18,9 @@ variable "application_role_suffixes" {
   type        = list(string)
   default     = ["discovery", "tool-exec", "ctrl-plane", "audit-reader", "api"]
 }
+
+variable "additional_log_source_bucket_arns" {
+  description = "ARNs of other buckets in this account (for example the console site bucket) allowed to deliver S3 server access logs to this bucket under log/. Default empty keeps the log-delivery grant limited to this bucket."
+  type        = list(string)
+  default     = []
+}
