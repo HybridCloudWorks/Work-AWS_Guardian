@@ -12,17 +12,17 @@
 #     (install: cargo install cedar-policy-cli  OR  brew install cedar-policy/tap/cedar)
 #
 # Missing-CLI behavior:
-#   - By default (local/dev) a missing `cedar` CLI is a HARD FAILURE (exit 1):
-#     developers are expected to have the analyzer installed before touching
-#     policies.
-#   - In CI the binary is not guaranteed on the hosted runner. Set
-#     CEDAR_SOFT_SKIP=1 to downgrade "cedar not found" to a soft skip (exit 0)
-#     with a clear log line, so PR CI does not hard-fail on a missing binary but
-#     STILL validates whenever the CLI is present (e.g. a cache hit or a future
-#     install step). This only affects the missing-binary path; when `cedar`
-#     IS present, validation runs and real validation errors still fail the job.
+#   - A missing `cedar` CLI is ALWAYS a hard failure (exit 1). There is no soft
+#     skip: Cedar validation is a mandatory gate (issue #79). CI installs the
+#     pinned CLI with `cargo install --locked cedar-policy-cli --version <v>`.
+#   - When CEDAR_EXPECTED_VERSION is set (CI sets it from CEDAR_CLI_VERSION), the
+#     installed CLI version must match it exactly, otherwise exit 1.
 #
-# Expected files (relative to repo root):
+# Schema format: policies/ccg-schema.cedarschema holds a JSON-format Cedar schema
+# (it starts with `{ "AgentCore": {`), so validation passes `--schema-format json`.
+# Passing `--schema-format cedar` fails to parse it. The file keeps its name to
+# avoid changing every reference; the format is stated explicitly here.
+## Expected files (relative to repo root):
 #   policies/guardrails.cedar
 #   policies/remediation-permits.cedar
 #   policies/ccg-schema.cedarschema
@@ -38,21 +38,19 @@ PERMITS="${REPO_ROOT}/policies/remediation-permits.cedar"
 # 1. Check cedar CLI availability
 # ---------------------------------------------------------------------------
 if ! command -v cedar &>/dev/null; then
-  if [[ "${CEDAR_SOFT_SKIP:-0}" == "1" ]]; then
-    echo "[SKIP] 'cedar' CLI not found and CEDAR_SOFT_SKIP=1 — skipping Cedar" \
-         "schema validation for this run."
-    echo "       Policy baseline checks (scripts/validate_policy_baseline.py)" \
-         "still ran. Install the cedar CLI to enable full schema/analyzer" \
-         "validation in this environment."
-    exit 0
-  fi
-  echo "[ERROR] 'cedar' CLI not found." >&2
-  echo "        Install: cargo install cedar-policy-cli" >&2
-  echo "        or:      brew install cedar-policy/tap/cedar" >&2
-  echo "        (CI only: set CEDAR_SOFT_SKIP=1 to soft-skip a missing CLI.)" >&2
+  echo "[ERROR] 'cedar' CLI not found. Cedar validation is mandatory." >&2
+  echo "        Install: cargo install --locked cedar-policy-cli --version <pinned>" >&2
   exit 1
 fi
 
+if [[ -n "${CEDAR_EXPECTED_VERSION:-}" ]]; then
+  cedar_version_line="$(cedar --version 2>&1 | head -1)"
+  if [[ "${cedar_version_line}" != *"${CEDAR_EXPECTED_VERSION}"* ]]; then
+    echo "[ERROR] cedar version mismatch: expected ${CEDAR_EXPECTED_VERSION}," \
+         "got '${cedar_version_line}'." >&2
+    exit 1
+  fi
+fi
 echo "[INFO] cedar CLI found: $(cedar --version 2>&1 | head -1)"
 echo "[INFO] Schema: ${SCHEMA}"
 

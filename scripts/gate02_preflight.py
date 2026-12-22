@@ -61,8 +61,8 @@ def check_aws_identity(runner=subprocess.run, which=shutil.which) -> CheckResult
         return CheckResult("aws_identity", False, "get-caller-identity returned unparseable output")
     if not account:
         return CheckResult("aws_identity", False, "no account id in caller identity")
-    masked = f"…{account[-4:]}" if len(account) >= 4 else account
-    return CheckResult("aws_identity", True, f"authenticated to account {masked}")
+    # Never print any part of the account id (issue #48): no full id, suffix or mask.
+    return CheckResult("aws_identity", True, "authenticated to account <redacted>")
 
 
 def check_terraform(which=shutil.which) -> CheckResult:

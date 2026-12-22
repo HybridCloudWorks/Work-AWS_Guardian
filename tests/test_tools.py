@@ -18,6 +18,10 @@ from ccg.tools import (
 )
 
 
+SG_ARN = "arn:aws:ec2:us-east-1:000000000000:security-group/sg-1"
+IAM_ARN = "arn:aws:iam::000000000000:user/ccg-demo"
+
+
 def req(tool: str, *, tags=None, parameters=None, arn="arn:aws:s3:::ccg-demo", rtype="s3_bucket") -> RemediationRequest:
     return RemediationRequest(
         request_id="req-1",
@@ -47,8 +51,8 @@ class SecurityGroupTests(unittest.TestCase):
     def test_corrects_non_compliant_rule(self) -> None:
         eff = DryRunEffector()
         result = security_group_correction(
-            req(TOOL_SECURITY_GROUP, arn="arn:aws:ec2:...:sg/sg-1", rtype="security_group",
-                parameters={"rule_id": "r1", "proposed_cidr": "10.0.0.0/24", "current_cidr": "0.0.0.0/0"}),
+            req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                parameters={"rule_id": "ingress-1", "proposed_cidr": "10.0.0.0/24", "current_cidr": "0.0.0.0/0"}),
             eff,
         )
         self.assertEqual(result.outcome, ToolOutcome.APPLIED)
@@ -57,8 +61,8 @@ class SecurityGroupTests(unittest.TestCase):
     def test_already_compliant_is_noop(self) -> None:
         eff = DryRunEffector()
         result = security_group_correction(
-            req(TOOL_SECURITY_GROUP, rtype="security_group",
-                parameters={"rule_id": "r1", "proposed_cidr": "10.0.0.0/24", "current_cidr": "10.0.0.0/24"}),
+            req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                parameters={"rule_id": "ingress-1", "proposed_cidr": "10.0.0.0/24", "current_cidr": "10.0.0.0/24"}),
             eff,
         )
         self.assertEqual(result.outcome, ToolOutcome.NOOP)
@@ -66,8 +70,8 @@ class SecurityGroupTests(unittest.TestCase):
 
     def test_global_open_cidr_is_rejected(self) -> None:
         result = security_group_correction(
-            req(TOOL_SECURITY_GROUP, rtype="security_group",
-                parameters={"rule_id": "r1", "proposed_cidr": "0.0.0.0/0"}),
+            req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                parameters={"rule_id": "ingress-1", "proposed_cidr": "0.0.0.0/0"}),
         )
         self.assertEqual(result.outcome, ToolOutcome.FAILED)
 
@@ -116,7 +120,7 @@ class AccessKeyRotationTests(unittest.TestCase):
     def test_dry_run_by_default_performs_no_mutation(self) -> None:
         eff = DryRunEffector()
         result = access_key_rotation(
-            req(TOOL_ACCESS_KEY_ROTATION, arn="arn:aws:iam::...:user/ccg-demo", rtype="iam_user",
+            req(TOOL_ACCESS_KEY_ROTATION, arn=IAM_ARN, rtype="iam_user",
                 parameters={"identity": "ccg-demo", "old_access_key_id": "AKIAEXAMPLE"}),
             eff,
         )
@@ -124,19 +128,33 @@ class AccessKeyRotationTests(unittest.TestCase):
         self.assertTrue(result.details["dry_run"])
         self.assertEqual(eff.performed, [])
 
-    def test_confirm_true_performs_rotation(self) -> None:
+    def test_confirm_true_with_dry_run_effector_is_labelled_dry_run(self) -> None:
+        # Authorization of confirm=true is denied at the Cedar boundary
+        # (test_policy_scenarios); this checks only the tool-layer labelling.
         eff = DryRunEffector()
         result = access_key_rotation(
-            req(TOOL_ACCESS_KEY_ROTATION, arn="arn:aws:iam::...:user/ccg-demo", rtype="iam_user",
+            req(TOOL_ACCESS_KEY_ROTATION, arn=IAM_ARN, rtype="iam_user",
                 parameters={"identity": "ccg-demo", "old_access_key_id": "AKIAEXAMPLE", "confirm": True}),
             eff,
         )
         self.assertEqual(result.outcome, ToolOutcome.APPLIED)
+        self.assertFalse(result.changed)
+        self.assertIs(result.details["dry_run"], True)
         self.assertEqual(len(eff.performed), 1)
+
+    def test_non_boolean_confirm_is_rejected(self) -> None:
+        eff = DryRunEffector()
+        result = access_key_rotation(
+            req(TOOL_ACCESS_KEY_ROTATION, arn=IAM_ARN, rtype="iam_user",
+                parameters={"identity": "ccg-demo", "old_access_key_id": "AKIAEXAMPLE", "confirm": "true"}),
+            eff,
+        )
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(eff.performed, [])
 
     def test_no_secret_material_in_result(self) -> None:
         result = access_key_rotation(
-            req(TOOL_ACCESS_KEY_ROTATION, arn="arn:aws:iam::...:user/ccg-demo", rtype="iam_user",
+            req(TOOL_ACCESS_KEY_ROTATION, arn=IAM_ARN, rtype="iam_user",
                 parameters={"identity": "ccg-demo", "old_access_key_id": "AKIAEXAMPLE", "confirm": True}),
         )
         serialized = result.to_json()
@@ -166,7 +184,8 @@ class IngressCidrHardeningTests(unittest.TestCase):
     def _run(self, cidr):
         eff = DryRunEffector()
         result = security_group_correction(
-            req(TOOL_SECURITY_GROUP, rtype="security_group", parameters={"rule_id": "r1", "proposed_cidr": cidr}),
+            req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                parameters={"rule_id": "ingress-1", "proposed_cidr": cidr}),
             eff,
         )
         return result, eff
@@ -185,6 +204,200 @@ class IngressCidrHardeningTests(unittest.TestCase):
                 result, eff = self._run(raw)
                 self.assertEqual(result.outcome, ToolOutcome.APPLIED)
                 self.assertEqual(eff.performed[0]["change"]["cidr"], canonical)
+
+
+class LiveTagRecheckTests(unittest.TestCase):
+    """Issue #82 / task 9.3: live tags are re-read immediately before mutation."""
+
+    BUCKET = "arn:aws:s3:::ccg-demo"
+
+    def _s3(self, eff, tags=None):
+        return s3_encryption_enablement(
+            req(TOOL_S3_ENCRYPTION, tags=tags, parameters={"algorithm": "AES256"}), eff
+        )
+
+    def test_spoofed_request_tags_against_live_prod_are_refused(self) -> None:
+        for env in ("prod", "PROD", "Prod", " prod "):
+            with self.subTest(env=env):
+                eff = DryRunEffector(live_tags={self.BUCKET: {"CCGDemo": "true", "Environment": env}})
+                result = self._s3(eff, tags={"CCGDemo": "true", "Environment": "sandbox"})
+                self.assertEqual(result.outcome, ToolOutcome.FAILED)
+                self.assertFalse(result.changed)
+                self.assertEqual(result.details["error"], "live_tag_recheck")
+                self.assertEqual(eff.performed, [])
+
+    def test_live_target_without_demo_tag_is_refused(self) -> None:
+        for live in ({}, {"CCGDemo": "false"}, {"CCGDemo": "TRUE"}, {"Environment": "sandbox"}):
+            with self.subTest(live=live):
+                eff = DryRunEffector(live_tags={self.BUCKET: live})
+                result = self._s3(eff)
+                self.assertEqual(result.outcome, ToolOutcome.FAILED)
+                self.assertEqual(eff.performed, [])
+
+    def test_retag_between_discovery_and_execution_is_refused(self) -> None:
+        live = {self.BUCKET: {"CCGDemo": "true"}}
+        eff = DryRunEffector(live_tags=live)
+        first = self._s3(eff)
+        self.assertEqual(first.outcome, ToolOutcome.APPLIED)
+        # Someone retags the resource to prod after discovery; the request
+        # still carries the discovery-time tags.
+        live[self.BUCKET] = {"CCGDemo": "true", "Environment": "prod"}
+        eff.performed.clear()
+        second = self._s3(eff)
+        self.assertEqual(second.outcome, ToolOutcome.FAILED)
+        self.assertEqual(eff.performed, [])
+
+    def test_failed_live_read_fails_closed(self) -> None:
+        eff = DryRunEffector(live_tags={})  # target unknown to the fake
+        result = self._s3(eff)
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(eff.performed, [])
+
+    def test_effector_without_live_read_fails_closed(self) -> None:
+        class ApplyOnly:
+            dry_run = True
+
+            def __init__(self) -> None:
+                self.performed = []
+
+            def apply(self, action, target_arn, change) -> None:
+                self.performed.append(change)
+
+        eff = ApplyOnly()
+        result = self._s3(eff)
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(eff.performed, [])
+
+    def test_every_mutating_tool_rechecks_live_tags(self) -> None:
+        cases = (
+            (security_group_correction, req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                                            parameters={"rule_id": "ingress-0", "proposed_cidr": "10.0.0.0/16"})),
+            (s3_encryption_enablement, req(TOOL_S3_ENCRYPTION, parameters={"algorithm": "AES256"})),
+            (compliant_tagging, req(TOOL_TAGGING, parameters={"desired_tags": {"Owner": "x"}})),
+            (access_key_rotation, req(TOOL_ACCESS_KEY_ROTATION, arn=IAM_ARN, rtype="iam_user",
+                                      parameters={"identity": "ccg-demo", "old_access_key_id": "AKIAEXAMPLE",
+                                                  "confirm": True})),
+        )
+        for handler, request in cases:
+            with self.subTest(tool=request.tool):
+                eff = DryRunEffector(live_tags={request.target.arn: {"CCGDemo": "true", "Environment": "prod"}})
+                result = handler(request, eff)
+                self.assertEqual(result.outcome, ToolOutcome.FAILED)
+                self.assertEqual(eff.performed, [])
+
+
+class DryRunLabellingTests(unittest.TestCase):
+    """Task 9.3: dry-run results report changed=False and details.dry_run=true."""
+
+    def test_dry_run_effector_results_are_not_claimed_as_changes(self) -> None:
+        cases = (
+            (security_group_correction, req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                                            parameters={"rule_id": "ingress-0", "proposed_cidr": "10.0.0.0/16"})),
+            (s3_encryption_enablement, req(TOOL_S3_ENCRYPTION, parameters={"algorithm": "AES256"})),
+            (compliant_tagging, req(TOOL_TAGGING, parameters={"desired_tags": {"Owner": "x"}})),
+        )
+        for handler, request in cases:
+            with self.subTest(tool=request.tool):
+                result = handler(request, DryRunEffector())
+                self.assertEqual(result.outcome, ToolOutcome.APPLIED)
+                self.assertFalse(result.changed)
+                self.assertIs(result.details["dry_run"], True)
+
+    def test_live_effector_reports_changed(self) -> None:
+        class LiveFake:
+            dry_run = False
+
+            def __init__(self) -> None:
+                self.performed = []
+
+            def read_live_tags(self, target_arn):
+                return {"CCGDemo": "true"}
+
+            def apply(self, action, target_arn, change) -> None:
+                self.performed.append(change)
+
+        result = s3_encryption_enablement(req(TOOL_S3_ENCRYPTION, parameters={"algorithm": "AES256"}), LiveFake())
+        self.assertTrue(result.changed)
+        self.assertNotIn("dry_run", result.details)
+
+
+class ParameterBindingTests(unittest.TestCase):
+    """Issue #85 F20: identity, old_access_key_id and rule_id bind to the target ARN."""
+
+    def _rotate(self, *, arn=IAM_ARN, identity="ccg-demo", key="AKIAEXAMPLE", eff=None):
+        eff = eff or DryRunEffector()
+        result = access_key_rotation(
+            req(TOOL_ACCESS_KEY_ROTATION, arn=arn, rtype="iam_user",
+                parameters={"identity": identity, "old_access_key_id": key, "confirm": True}),
+            eff,
+        )
+        return result, eff
+
+    def test_identity_mismatch_is_refused(self) -> None:
+        for identity in ("other-user", "ccg-demo2", "CCG-DEMO", "ccg-dem"):
+            with self.subTest(identity=identity):
+                result, eff = self._rotate(identity=identity)
+                self.assertEqual(result.outcome, ToolOutcome.FAILED)
+                self.assertEqual(eff.performed, [])
+
+    def test_identity_mismatch_refused_even_in_dry_run(self) -> None:
+        result = access_key_rotation(
+            req(TOOL_ACCESS_KEY_ROTATION, arn=IAM_ARN, rtype="iam_user",
+                parameters={"identity": "other-user", "old_access_key_id": "AKIAEXAMPLE"}),
+        )
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
+
+    def test_non_iam_user_target_is_refused(self) -> None:
+        result, eff = self._rotate(arn="arn:aws:s3:::ccg-demo")
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
+        result, eff = self._rotate(arn="arn:aws:iam::000000000000:role/ccg-demo")
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
+
+    def test_user_with_path_binds_to_final_segment(self) -> None:
+        result, _ = self._rotate(arn="arn:aws:iam::000000000000:user/team/ccg-demo")
+        self.assertEqual(result.outcome, ToolOutcome.APPLIED)
+
+    def test_malformed_old_key_id_is_refused(self) -> None:
+        for key in ("akia-lower", "AKIA EXAMPLE", "AK"):
+            with self.subTest(key=key):
+                result, eff = self._rotate(key=key)
+                self.assertEqual(result.outcome, ToolOutcome.FAILED)
+
+    def test_old_key_not_owned_by_target_user_is_refused(self) -> None:
+        eff = DryRunEffector(live_access_key_ids={IAM_ARN: frozenset({"AKIAOWNED"})})
+        result, eff = self._rotate(key="AKIAOTHERUSER", eff=eff)
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
+        self.assertEqual(eff.performed, [])
+        eff = DryRunEffector(live_access_key_ids={IAM_ARN: frozenset({"AKIAOWNED"})})
+        result, _ = self._rotate(key="AKIAOWNED", eff=eff)
+        self.assertEqual(result.outcome, ToolOutcome.APPLIED)
+
+    def test_rule_of_another_group_is_refused(self) -> None:
+        for rule in ("sg-2:ingress-0", "sg-2/ingress-0", "r1", "sg-1:", "sg-1:a b", ""):
+            with self.subTest(rule=rule):
+                eff = DryRunEffector()
+                result = security_group_correction(
+                    req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                        parameters={"rule_id": rule, "proposed_cidr": "10.0.0.0/16"}),
+                    eff,
+                )
+                self.assertEqual(result.outcome, ToolOutcome.FAILED)
+                self.assertEqual(eff.performed, [])
+
+    def test_rule_of_target_group_is_accepted(self) -> None:
+        for rule in ("ingress-0", "sg-1:sgr-0abc", "sg-1/ingress-3"):
+            with self.subTest(rule=rule):
+                result = security_group_correction(
+                    req(TOOL_SECURITY_GROUP, arn=SG_ARN, rtype="security_group",
+                        parameters={"rule_id": rule, "proposed_cidr": "10.0.0.0/16"}),
+                )
+                self.assertEqual(result.outcome, ToolOutcome.APPLIED)
+
+    def test_sg_tool_against_non_sg_target_is_refused(self) -> None:
+        result = security_group_correction(
+            req(TOOL_SECURITY_GROUP, parameters={"rule_id": "ingress-0", "proposed_cidr": "10.0.0.0/16"}),
+        )
+        self.assertEqual(result.outcome, ToolOutcome.FAILED)
 
 
 class MalformedEventTests(unittest.TestCase):

@@ -46,16 +46,22 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Protocol
 
-from .authz import AuthzContext, FORBID_RULES, to_cedar_action_id
+from .authz import AuthzContext, FORBID_RULES, cedar_action_id_for_request
 from .contracts import (
     Decision,
     InvocationResult,
     PolicyDecision,
+    PolicyEnforcementMode,
     RemediationRequest,
 )
-from .gateway_core import AmbiguousDecisionError, GatewayInvocationSkeleton, ToolHandler
+from .gateway_core import (
+    AmbiguousDecisionError,
+    EvaluatedPolicyDecision,
+    GatewayInvocationSkeleton,
+    ToolHandler,
+)
 from .observability import MetricSink
-from .ports import AuditSink, GatewayInvocationPort
+from .ports import AuditSink, GatewayInvocationPort, IdempotencyStore
 
 
 class GatewayEnforcementMode(StrEnum):
@@ -92,6 +98,9 @@ class GatewayResponse:
     reason: str
     action_id: str
     validation_errors: tuple[str, ...] = ()
+    #: Identifier of the gateway/engine that evaluated the request (optional so
+    #: existing transports keep working; the emulator sets it).
+    gateway_id: str = ""
 
 
 class AgentCoreGatewayTransport(Protocol):
@@ -185,7 +194,7 @@ class FaithfulAgentCoreEmulator:
     def authorize(self, request: RemediationRequest) -> GatewayResponse:
         self._request_seq += 1
         gateway_request_id = f"{self.gateway_id}-req-{self._request_seq:06d}"
-        action_id = to_cedar_action_id(request.tool)
+        action_id = cedar_action_id_for_request(request)
         mode = self.policy_view.enforcement_mode
 
         ctx = AuthzContext(
@@ -231,6 +240,7 @@ class FaithfulAgentCoreEmulator:
             gateway_request_id=gateway_request_id,
             reason="registered action permit matched",
             action_id=action_id,
+            gateway_id=self.gateway_id,
         )
 
     def _deny(
@@ -250,7 +260,16 @@ class FaithfulAgentCoreEmulator:
             gateway_request_id=gateway_request_id,
             reason=reason,
             action_id=action_id,
+            gateway_id=self.gateway_id,
         )
+
+
+#: Engine-level mode (ENFORCE/LOG_ONLY) expressed in the policy-state vocabulary
+#: used by decision evidence (ACTIVE/LOG_ONLY).
+_POLICY_MODE: dict[GatewayEnforcementMode, PolicyEnforcementMode] = {
+    GatewayEnforcementMode.ENFORCE: PolicyEnforcementMode.ACTIVE,
+    GatewayEnforcementMode.LOG_ONLY: PolicyEnforcementMode.LOG_ONLY,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -273,9 +292,10 @@ class AgentCoreGatewayClient(GatewayInvocationPort):
         transport: AgentCoreGatewayTransport,
         audit_sink: AuditSink,
         metrics: MetricSink | None = None,
+        idempotency_store: IdempotencyStore | None = None,
     ) -> None:
         self._transport = transport
-        self._skeleton = GatewayInvocationSkeleton(audit_sink, metrics)
+        self._skeleton = GatewayInvocationSkeleton(audit_sink, metrics, idempotency_store)
 
     def register(self, tool: str, handler: ToolHandler) -> None:
         """Register the local stand-in for a Gateway-fronted Lambda target.
@@ -310,7 +330,7 @@ class AgentCoreGatewayClient(GatewayInvocationPort):
                 f"transport returned ALLOW under engine mode {response.enforcement_mode!s}; "
                 "only ENFORCE allows are acted on (fail-closed)"
             )
-        expected_action = to_cedar_action_id(request.tool)
+        expected_action = cedar_action_id_for_request(request)
         if response.action_id != expected_action:
             raise AmbiguousDecisionError(
                 "transport returned ALLOW for a different action than requested "
@@ -328,15 +348,18 @@ class AgentCoreGatewayClient(GatewayInvocationPort):
         response = self._transport.authorize(request)
         if response.decision is Decision.ALLOW:
             self._require_unambiguous_allow(request, response)
-        return PolicyDecision(
+        return EvaluatedPolicyDecision(
             decision=response.decision,
             request_id=request.request_id,
             correlation_id=request.correlation_id,
             actor=request.actor,
-            action_id=response.action_id or to_cedar_action_id(request.tool),
+            action_id=response.action_id or cedar_action_id_for_request(request),
             target_arn=request.target.arn,
             matched_policy_ids=response.determining_policy_ids,
             policy_set_version=response.policy_set_version,
             reason=response.reason,
             evaluated_at=datetime.now(timezone.utc),
+            enforcement_mode=_POLICY_MODE[response.enforcement_mode],
+            gateway_id=response.gateway_id or None,
         )
+

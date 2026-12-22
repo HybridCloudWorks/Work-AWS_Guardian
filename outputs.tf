@@ -116,3 +116,15 @@ output "api_gateway_endpoint" {
   description = "HTTP API Gateway invoke URL (null until enable_console = true)."
   value       = module.console_api.api_gateway_endpoint
 }
+
+# --- Console hosting outputs ---------------------------------------------------
+
+output "console_hosting_origin" {
+  description = "Exact https origin of the hosted console (null until enable_console_hosting = true). Set it as console_origin to enable CORS."
+  value       = module.console_hosting.console_origin
+}
+
+output "console_hosting_bucket_name" {
+  description = "Console static site bucket (null until enable_console_hosting = true). Upload the next build output here."
+  value       = module.console_hosting.bucket_name
+}

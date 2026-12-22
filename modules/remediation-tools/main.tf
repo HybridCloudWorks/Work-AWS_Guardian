@@ -156,6 +156,16 @@ resource "aws_lambda_function" "key_rotation" {
 }
 
 # --- Gateway invoke permissions ----------------------------------------------
+# When gateway_execution_role_arn is set, the resource policy names exactly that
+# role as the only principal allowed to invoke (the Gateway calls the target with
+# its execution role). Without it, the permission falls back to the AgentCore
+# service principal scoped to this account. Direct invocation by the application
+# roles is additionally denied in modules/iam-policies (DenyDirectToolLambdaInvoke).
+locals {
+  gateway_invoke_principal      = var.gateway_execution_role_arn != "" ? var.gateway_execution_role_arn : "bedrock-agentcore.amazonaws.com"
+  gateway_invoke_source_account = var.gateway_execution_role_arn != "" ? null : var.account_id
+}
+
 # The AgentCore Gateway (not the public internet, not the API) is the only
 # principal allowed to invoke the tool Lambdas, and only after a Cedar ALLOW.
 # source_account scopes to this account (confused-deputy guard, aligned with the
@@ -166,8 +176,8 @@ resource "aws_lambda_permission" "gateway_invoke_sg_correction" {
   statement_id   = "AllowAgentCoreGatewayInvoke"
   action         = "lambda:InvokeFunction"
   function_name  = aws_lambda_function.sg_correction[0].function_name
-  principal      = "bedrock-agentcore.amazonaws.com"
-  source_account = var.account_id
+  principal      = local.gateway_invoke_principal
+  source_account = local.gateway_invoke_source_account
 }
 
 resource "aws_lambda_permission" "gateway_invoke_s3_encryption" {
@@ -175,8 +185,8 @@ resource "aws_lambda_permission" "gateway_invoke_s3_encryption" {
   statement_id   = "AllowAgentCoreGatewayInvoke"
   action         = "lambda:InvokeFunction"
   function_name  = aws_lambda_function.s3_encryption[0].function_name
-  principal      = "bedrock-agentcore.amazonaws.com"
-  source_account = var.account_id
+  principal      = local.gateway_invoke_principal
+  source_account = local.gateway_invoke_source_account
 }
 
 resource "aws_lambda_permission" "gateway_invoke_tagging" {
@@ -184,8 +194,8 @@ resource "aws_lambda_permission" "gateway_invoke_tagging" {
   statement_id   = "AllowAgentCoreGatewayInvoke"
   action         = "lambda:InvokeFunction"
   function_name  = aws_lambda_function.tagging[0].function_name
-  principal      = "bedrock-agentcore.amazonaws.com"
-  source_account = var.account_id
+  principal      = local.gateway_invoke_principal
+  source_account = local.gateway_invoke_source_account
 }
 
 resource "aws_lambda_permission" "gateway_invoke_key_rotation" {
@@ -193,6 +203,6 @@ resource "aws_lambda_permission" "gateway_invoke_key_rotation" {
   statement_id   = "AllowAgentCoreGatewayInvoke"
   action         = "lambda:InvokeFunction"
   function_name  = aws_lambda_function.key_rotation[0].function_name
-  principal      = "bedrock-agentcore.amazonaws.com"
-  source_account = var.account_id
+  principal      = local.gateway_invoke_principal
+  source_account = local.gateway_invoke_source_account
 }

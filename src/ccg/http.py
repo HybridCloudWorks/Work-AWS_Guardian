@@ -24,6 +24,10 @@ from .gateway_core import AmbiguousDecisionError
 _ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
+class _InvalidContentTypeError(Exception):
+    """State-changing request without an ``application/json`` content type."""
+
+
 class ApiHttpAdapter:
     def __init__(
         self,
@@ -58,8 +62,9 @@ class ApiHttpAdapter:
             if not principal.authenticated:
                 raise UnauthorizedError("authentication is required")
             correlation_id = self._correlation_id(event)
-            method = str(event.get("httpMethod", "")).upper()
-            path = str(event.get("path", ""))
+            method, path = self._method_and_path(event)
+            if method not in {"GET", "HEAD", "OPTIONS"}:
+                self._require_state_changing_headers(event)
             if method == "GET" and path == "/policy":
                 return self._response(200, self._service.get_policy_state(principal).to_record())
             if method == "GET" and path == "/findings":
@@ -109,6 +114,8 @@ class ApiHttpAdapter:
                 result = self._service.request_remediation(principal, command)
                 return self._response(200, result.to_record())
             return self._response(404, {"error": "not found"})
+        except _InvalidContentTypeError:
+            return self._response(400, {"error": "invalid request"})
         except UnauthorizedError:
             # Generic body: never name the missing role or the failed check.
             return self._response(403, {"error": "forbidden"})
@@ -121,6 +128,41 @@ class ApiHttpAdapter:
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             return self._response(400, {"error": f"invalid request: {type(exc).__name__}"})
+
+    @staticmethod
+    def _header(event: Mapping[str, object], wanted: str) -> object:
+        headers = event.get("headers")
+        if isinstance(headers, Mapping):
+            for name, value in headers.items():
+                if isinstance(name, str) and name.casefold() == wanted:
+                    return value
+        return None
+
+    @classmethod
+    def _require_state_changing_headers(cls, event: Mapping[str, object]) -> None:
+        """CSRF and content-type gate for every non-read request.
+
+        A missing or malformed ``X-CCG-Request-Id`` is a 403 (a cross-site form
+        post cannot set custom headers); a non-JSON content type is a 400.
+        Bodies stay generic so nothing about the check is disclosed.
+        """
+        request_id = cls._header(event, "x-ccg-request-id")
+        if not isinstance(request_id, str) or _ID_PATTERN.fullmatch(request_id) is None:
+            raise UnauthorizedError("missing or invalid request id header")
+        content_type = cls._header(event, "content-type")
+        media_type = str(content_type).split(";", 1)[0].strip().casefold() if content_type else ""
+        if media_type != "application/json":
+            raise _InvalidContentTypeError("content type must be application/json")
+
+    @staticmethod
+    def _method_and_path(event: Mapping[str, object]) -> tuple[str, str]:
+        """Accept REST (``httpMethod``/``path``) and HTTP API v2 events."""
+        request_context = event.get("requestContext")
+        http_ctx = request_context.get("http") if isinstance(request_context, Mapping) else None
+        v2 = http_ctx if isinstance(http_ctx, Mapping) else {}
+        method = event.get("httpMethod") or v2.get("method") or ""
+        path = event.get("path") or event.get("rawPath") or ""
+        return str(method).upper(), str(path)
 
     @staticmethod
     def _validated_id(value: object, name: str) -> str:

@@ -7,6 +7,7 @@ from ccg.gateway_core import AmbiguousDecisionError
 from ccg.http import ApiHttpAdapter
 from ccg.policy import InMemoryPolicyControlPlane, PolicyActivationService
 from ccg.testing import InMemoryCedarGateway, InMemoryFindingRepository, RecordingAuditSink
+from tests.fakes_auth import STATE_CHANGING_HEADERS
 
 
 class HttpAdapterTests(unittest.TestCase):
@@ -30,7 +31,7 @@ class HttpAdapterTests(unittest.TestCase):
             {
                 "httpMethod": "POST",
                 "path": "/remediation",
-                "headers": {"x-correlation-id": "corr-1"},
+                "headers": {**STATE_CHANGING_HEADERS, "x-correlation-id": "corr-1"},
                 "body": json.dumps({"tool": "unknown"}),
             }
         )
@@ -63,7 +64,7 @@ class HttpHardeningTests(unittest.TestCase):
             {
                 "httpMethod": "POST",
                 "path": "/policy/activation",
-                "headers": headers or {},
+                "headers": {**STATE_CHANGING_HEADERS, **(headers or {})},
                 "body": body,
             }
         )

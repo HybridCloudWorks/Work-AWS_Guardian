@@ -238,3 +238,57 @@ run "remediation_bucket_arns_explicit_scope" {
     error_message = "Explicit scoping must still contain no all-buckets wildcard."
   }
 }
+
+# --- Task 9.6 (#82/#87): no application role may invoke a tool Lambda ---------
+# Every application-role document carries an explicit Deny on the tool Lambda
+# invoke actions for the name_prefix-tool-* functions, and none of them Allows
+# lambda:InvokeFunction. Only the Gateway execution document allows it.
+run "application_roles_deny_direct_tool_invoke" {
+  command = plan
+
+  module {
+    source = "./modules/iam-policies"
+  }
+
+  assert {
+    condition = alltrue([
+      for doc in [
+        output.discovery_policy_json,
+        output.tool_execution_policy_json,
+        output.control_plane_policy_json,
+        output.audit_reader_policy_json,
+        output.api_policy_json,
+        ] : anytrue([
+          for s in jsondecode(doc).Statement :
+          s.Effect == "Deny" &&
+          contains(flatten([s.Action]), "lambda:InvokeFunction") &&
+          contains(flatten([s.Resource]), "arn:aws:lambda:us-east-1:111122223333:function:ccg-poc-tool-*")
+      ])
+    ])
+    error_message = "T1: every application role must Deny lambda:InvokeFunction on ccg-poc-tool-*."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for doc in [
+        output.discovery_policy_json,
+        output.tool_execution_policy_json,
+        output.control_plane_policy_json,
+        output.audit_reader_policy_json,
+        output.api_policy_json,
+        ] : [
+        for s in jsondecode(doc).Statement :
+        s.Effect == "Deny" || !contains(flatten([s.Action]), "lambda:InvokeFunction")
+      ]
+    ]))
+    error_message = "T2: no application role may Allow lambda:InvokeFunction."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(output.gateway_execution_policy_json).Statement :
+      s.Effect == "Allow" && contains(flatten([s.Action]), "lambda:InvokeFunction")
+    ])
+    error_message = "T3: the Gateway execution role must remain the tool invoker."
+  }
+}

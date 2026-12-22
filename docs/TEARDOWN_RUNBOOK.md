@@ -65,13 +65,19 @@ Set every `enable_*` flag to `false` in a **reviewed HCP plan**. Each gated reso
 | 2 | `enable_agentcore_gateway` | Gateway + Policy Engine (`agentcore-gateway`); execution role remains until identity flag | after policy set is gone |
 | 3 | `enable_identity_roles` | discovery / tool-exec / control-plane / audit-reader roles (`identity`) | after Gateway no longer assumes them |
 | — | `enable_discovery` | EventBridge schedule + discovery Lambda | independent |
-| — | `enable_console` | API Gateway + API Lambda (Cognito user pool stays) | independent |
+| — | `enable_console` | API Gateway, API Lambda, Cognito user pool and app client | **first** apply `cognito_deletion_protection = "INACTIVE"` on its own, then set `enable_console = false` |
+| — | `enable_console_hosting` | CloudFront distribution, response headers policy, OAC, console site bucket (`force_destroy = true`; the site is a rebuildable build artifact) | independent; CloudFront disable and delete can take several minutes |
 | — | `enable_voice` | Nova Sonic adapter Lambda | independent |
 | — | `enable_remediation_tools` | four tool Lambdas | independent of each other; keep until the gateway-policy set that targets them is gone (step 1) |
 
 `gateway-policy` is gated on `enable_agentcore_gateway && enable_remediation_tools`, so it is removed the moment either goes false — do step 1 before destroying the tool Lambdas it references. `discovery`, `console`, and `voice` have no cross-dependencies and may be flipped in any order.
 
 Flags default to `false`, so a fresh workspace is already torn down for these resources.
+
+**Cognito deletion protection blocks the console destroy.** The user pool is created with `deletion_protection = "ACTIVE"` (input `cognito_deletion_protection`, default `"ACTIVE"`). AWS refuses to delete a protected pool, so a plan that sets `enable_console = false` while protection is on fails at apply. Run two reviewed applies in this order:
+
+1. `cognito_deletion_protection = "INACTIVE"` with `enable_console` still `true`. The plan must show only an in-place update of `deletion_protection` on the pool.
+2. `enable_console = false`. The plan destroys the pool, app client, HTTP API and API Lambda.
 
 ---
 
@@ -82,7 +88,22 @@ Storage is destroyed last and deliberately, because it holds the audit evidence.
 - **DynamoDB findings/idempotency table** (`modules/findings-store`) has `enable_deletion_protection` defaulting to **true**. The table **cannot be destroyed** until you set `enable_findings_deletion_protection = false` **explicitly** in the plan. This is a hard, intentional stop against accidental state loss — never a default.
 - **Audit S3 bucket** (`modules/audit-storage`) has a **30-day** lifecycle expiration.
   - **Default: preserve the evidence window.** Leave the bucket in place and let the 30-day lifecycle expire the objects. The demo evidence remains auditable for its retention window.
-  - **Force-delete is an explicit, logged decision.** Only empty and destroy the bucket early when a reviewer has recorded the reason. There is no "force destroy by default"; emptying a non-empty bucket is a separate, deliberate step.
+  - **Force-delete is an explicit, logged decision.** Only empty and destroy the bucket early when a reviewer has recorded the reason. There is no "force destroy by default" (`force_destroy` is not set); emptying a non-empty bucket is a separate, deliberate step.
+  - **The bucket is versioned, so emptying it means deleting every version and every delete marker.** Deleting the current objects only adds delete markers; the bucket is still non-empty and `DeleteBucket` fails with `BucketNotEmpty`. Do it as a human operator or the deploy role, never an application role: the bucket policy denies the five application roles `s3:DeleteObject` and `s3:DeleteObjectVersion`. Example (sandbox only, after the recorded decision; repeat until both lists are empty, since each call returns at most 1000 keys):
+
+    ```bash
+    BUCKET=<audit bucket name from the audit_bucket_name output>
+    aws s3api list-object-versions --bucket "$BUCKET" \
+      --query '{Objects: Versions[].{Key:Key,VersionId:VersionId}}' --output json > versions.json
+    aws s3api delete-objects --bucket "$BUCKET" --delete file://versions.json
+    aws s3api list-object-versions --bucket "$BUCKET" \
+      --query '{Objects: DeleteMarkers[].{Key:Key,VersionId:VersionId}}' --output json > markers.json
+    aws s3api delete-objects --bucket "$BUCKET" --delete file://markers.json
+    aws s3api list-object-versions --bucket "$BUCKET" --max-items 1   # must return no Versions and no DeleteMarkers
+    ```
+
+    Set `enable_audit_access_logging = false` and apply first, so S3 stops writing new `log/` objects while you empty the bucket. If a list is empty, `delete-objects` rejects the empty `Objects` array; skip that call.
+  - **What the bucket policy enforces (no Object Lock, not WORM).** The application roles cannot delete objects or versions, cannot overwrite an existing key (a `PutObject` without `If-None-Match` is denied), and cannot change the bucket policy, versioning or lifecycle. An account administrator or the deploy role can still delete objects or change the policy. Lifecycle expiration still runs, because the S3 service performs it.
 - **CloudWatch logs** (`modules/observability`) retain for **7 days** and expire on their own; destroying the log group early is optional.
 
 | Item | Default teardown action | Retention |
@@ -118,9 +139,10 @@ The destroy-plan review is a **hard gate**: the "no prod / out-of-scope by defau
 | 4 | Destroy Gateway Cedar policy set + targets | `enable_agentcore_gateway=false` | re-apply flag |
 | 5 | Destroy Gateway + Policy Engine | `enable_agentcore_gateway=false` | re-apply flag |
 | 6 | Destroy IAM execution roles | `enable_identity_roles=false` | re-apply flag |
-| 7 | Destroy discovery / console / voice / tool Lambdas | respective `enable_*=false` | re-apply flags |
+| 7a | Turn off Cognito deletion protection (own apply) | `cognito_deletion_protection="INACTIVE"` | yes (set `ACTIVE` again) |
+| 7b | Destroy discovery / console (incl. Cognito) / console hosting / voice / tool Lambdas | respective `enable_*=false` | re-apply flags; Cognito users are lost |
 | 8 | Unprotect + destroy findings table | `enable_findings_deletion_protection=false` | state is lost (current-state only) |
-| 9 | Audit bucket | preserve (default) or logged force-delete | force-delete loses evidence |
+| 9 | Audit bucket | preserve (default), or logged force-delete: disable access logging, then delete **all versions and delete markers** (Phase D) | force-delete loses evidence |
 | 10 | HCP-approved destroy of remaining `ccg-poc-*` | reviewed destroy plan (Phase E) | re-apply from config |
 
 ---
@@ -142,7 +164,7 @@ Preserve the audit bucket by default so the decision/activation trail outlives t
 
 **Partial teardown.** If teardown stops midway, enforcement is already `LOG_ONLY` (Phase A ran first), so no mutation can be authorized. Re-run the remaining phases; each flag flip and the destroy plan are idempotent.
 
-**Failed destroy.** If the HCP destroy fails on a resource, re-review and re-run the plan. Do not switch to a local destroy. If the findings table refuses to delete, confirm `enable_findings_deletion_protection = false` is in the plan (Phase D).
+**Failed destroy.** If the HCP destroy fails on a resource, re-review and re-run the plan. Do not switch to a local destroy. If the findings table refuses to delete, confirm `enable_findings_deletion_protection = false` is in the plan (Phase D). If the Cognito pool refuses to delete, apply `cognito_deletion_protection = "INACTIVE"` on its own first (Phase C). If the audit bucket fails with `BucketNotEmpty`, noncurrent versions or delete markers remain (Phase D).
 
 **Orphaned resources.** If a resource is left behind, confirm it is `ccg-poc-`/`ccg-seed-` prefixed and `Environment=sandbox` before removing it, then target it in a reviewed HCP destroy. Never bulk-delete by wildcard.
 

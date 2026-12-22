@@ -81,6 +81,8 @@ Do **not** register a real tool target or activate a permit during capture.
 
 The sandbox runs `aws-nuke` (see `docs/CLOUD_INVENTORY.md`), so resources may be auto-removed. To tear down deliberately: set `enable_agentcore_gateway = false` and apply — the four resources are destroyed. The design uses no data that must survive (audit bucket is separate and not created by this flag). Re-deploy is idempotent from this flag.
 
+A full teardown has more steps, in a fixed order; follow `docs/TEARDOWN_RUNBOOK.md`. In short: deactivate enforcement first; if the console was enabled, apply `cognito_deletion_protection = "INACTIVE"` on its own before `enable_console = false`; set `enable_findings_deletion_protection = false`; and empty the versioned audit bucket of **all object versions and delete markers** (as an operator or the deploy role, because the application roles are denied deletion) before destroying it.
+
 ## Rollback / fail-closed
 
 If the apply is partial or ambiguous, the Gateway is bound `LOG_ONLY` and no permit is active, so no mutation can be authorized regardless. Never flip to `ENFORCE` as part of deploy; enforcement is a separate audited `UpdatePolicy` activation covered by `src/ccg/policy.py`.

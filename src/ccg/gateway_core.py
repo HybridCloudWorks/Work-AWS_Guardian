@@ -31,7 +31,7 @@ P0.3 requirement that no "green" claim rests solely on the in-memory double.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -42,12 +42,14 @@ from .contracts import (
     Decision,
     InvocationResult,
     PolicyDecision,
+    PolicyEnforcementMode,
     RemediationRequest,
     ToolOutcome,
     ToolResult,
 )
+from .inmemory import InMemoryIdempotencyStore
 from .observability import Metric, MetricSink, NullMetricSink
-from .ports import AuditSink
+from .ports import AuditSink, IdempotencyStore, ReserveKind
 
 # Map a tool outcome to its catalog metric. Keeping this here means the Gateway
 # is the single counter for tool outcomes (the reconciler does not double-count).
@@ -64,6 +66,20 @@ ToolHandler = Callable[[RemediationRequest], ToolResult]
 #: a DENY. Implementations: a local authz model (double) or a transport call
 #: (production client / emulator).
 Decider = Callable[[RemediationRequest], PolicyDecision]
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluatedPolicyDecision(PolicyDecision):
+    """A :class:`PolicyDecision` that also carries where/how it was evaluated.
+
+    ``enforcement_mode`` and ``gateway_id`` are the values the deciding engine
+    reported for *this* evaluation, so decision evidence never has to re-read
+    (and possibly race) the policy state. Both default to ``None`` so existing
+    ``PolicyDecision`` constructors and consumers are unaffected.
+    """
+
+    enforcement_mode: PolicyEnforcementMode | None = None
+    gateway_id: str | None = None
 
 
 class AmbiguousDecisionError(RuntimeError):
@@ -90,17 +106,22 @@ class GatewayInvocationSkeleton:
     itself — callers expose ``invoke`` by delegating to :meth:`run`.
     """
 
-    def __init__(self, audit_sink: AuditSink, metrics: MetricSink | None = None) -> None:
+    def __init__(
+        self,
+        audit_sink: AuditSink,
+        metrics: MetricSink | None = None,
+        idempotency_store: IdempotencyStore | None = None,
+    ) -> None:
         self._audit_sink = audit_sink
         self._metrics = metrics or NullMetricSink()
         self._tools: dict[str, ToolHandler] = {}
-        # Idempotency replay cache (P1.1/H3, CCG-REQ-041): an idempotency key is
-        # bound to the digest of the executed payload. The cached value is
-        # ``(payload_digest, result_or_None)``; ``None`` marks an execution whose
-        # outcome was FAILED/uncertain, which is deliberately NOT replayable — a
-        # retry with the same key and payload may execute again rather than
-        # inherit the failure.
-        self._replays: dict[str, tuple[str, ToolResult | None]] = {}
+        # Durable idempotency (issue #84, CCG-REQ-041): keys are scoped to the
+        # actor and bound to the payload digest; the store reserves before
+        # execution (conditional write) and completes with the replayable result.
+        # A FAILED/uncertain execution releases its reservation, so it is
+        # deliberately NOT replayable: a retry may execute again. The default
+        # store is process-local; production wires a durable one.
+        self._idempotency = idempotency_store or InMemoryIdempotencyStore()
 
     # -- registration -------------------------------------------------------
 
@@ -128,43 +149,132 @@ class GatewayInvocationSkeleton:
         if decision.decision is Decision.DENY:
             return InvocationResult(decision=decision)
 
-        # ALLOW: idempotent replay never re-executes the tool. A replay is a
-        # no-op by construction (the mutation already happened once), so it is
-        # counted as a tool no-op — matching the threat-model replay signal.
-        # A replay with a CHANGED payload is rejected before execution (H3):
-        # the same key may never authorize a different mutation.
+        # ALLOW: reserve the (actor-scoped) idempotency key BEFORE executing. A
+        # replay never re-executes the tool; a changed payload under the same key
+        # is rejected before execution (H3); a concurrent or stuck reservation
+        # refuses rather than risk a double mutation.
         digest = self._payload_digest(request)
-        cached = self._replays.get(request.idempotency_key)
-        if cached is not None:
-            cached_digest, cached_result = cached
-            if cached_digest != digest:
-                conflict = ToolResult(
-                    outcome=ToolOutcome.FAILED,
-                    tool=request.tool,
-                    target_arn=request.target.arn,
-                    changed=False,
-                    message="idempotency key was reused with a different payload; rejected",
-                    details={"error_type": "idempotency_key_conflict"},
-                )
-                self._record_idempotency_conflict(request, digest)
-                return InvocationResult(decision=decision, tool_result=conflict)
-            if cached_result is not None:
-                replay = replace(cached_result, idempotency_replayed=True)
-                self._metrics.increment(
-                    Metric.TOOL_NOOP, dimensions={"tool": request.tool, "reason": "idempotent_replay"}
-                )
-                return InvocationResult(decision=decision, tool_result=replay)
-            # cached_result is None: the previous execution failed or was
-            # uncertain, so nothing is replayable. Fall through and retry the
-            # execution under the same key and payload.
+        scoped_key = self._scoped_key(request)
+        reservation_id = str(uuid4())
+        try:
+            reserved = self._idempotency.reserve(scoped_key, digest, reservation_id)
+        except Exception:  # noqa: BLE001 - an unavailable store must fail closed.
+            return InvocationResult(
+                decision=decision,
+                tool_result=self._refusal(request, "idempotency_store_unavailable",
+                                          "idempotency store unavailable; not executed"),
+            )
+
+        if reserved.kind is ReserveKind.CONFLICT:
+            self._record_idempotency_conflict(request, digest)
+            return InvocationResult(
+                decision=decision,
+                tool_result=self._refusal(
+                    request,
+                    "idempotency_key_conflict",
+                    "idempotency key was reused with a different payload; rejected",
+                ),
+            )
+        if reserved.kind is ReserveKind.REPLAY and reserved.result is not None:
+            # A replay is a no-op by construction (the mutation already happened
+            # once), counted as a tool no-op — the threat-model replay signal.
+            replay = replace(reserved.result, idempotency_replayed=True)
+            self._metrics.increment(
+                Metric.TOOL_NOOP, dimensions={"tool": request.tool, "reason": "idempotent_replay"}
+            )
+            return InvocationResult(decision=decision, tool_result=replay)
+        if reserved.kind is ReserveKind.IN_PROGRESS:
+            return InvocationResult(
+                decision=decision,
+                tool_result=self._refusal(
+                    request,
+                    "idempotency_in_progress",
+                    "an identical request is already in progress; not executed",
+                ),
+            )
+        if reserved.kind is not ReserveKind.RESERVED:
+            # STUCK (or an unusable REPLAY): the earlier attempt may have mutated.
+            return InvocationResult(
+                decision=decision,
+                tool_result=self._refusal(
+                    request,
+                    "idempotency_reservation_stuck",
+                    "a previous attempt with this key did not finish; not executed",
+                ),
+            )
+
+        # execution.started must be durably audited BEFORE the tool runs. If it
+        # cannot be recorded, nothing is executed and the reservation is released.
+        try:
+            self._record_execution_started(request, digest)
+        except Exception:  # noqa: BLE001 - audit failure before execution blocks the mutation.
+            self._release(scoped_key, reservation_id)
+            return InvocationResult(
+                decision=decision,
+                tool_result=self._refusal(
+                    request,
+                    "audit_unavailable",
+                    "execution.started could not be audited; not executed",
+                ),
+            )
 
         result = self._execute_tool(request)
-        replayable = result if result.outcome in (ToolOutcome.APPLIED, ToolOutcome.NOOP) else None
-        self._replays[request.idempotency_key] = (digest, replayable)
+        if result.outcome in (ToolOutcome.APPLIED, ToolOutcome.NOOP):
+            try:
+                self._idempotency.complete(scoped_key, reservation_id, result)
+            except Exception:  # noqa: BLE001 - reservation stays IN_PROGRESS => later STUCK, never re-executed.
+                pass
+        else:
+            self._release(scoped_key, reservation_id)
         self._record_execution(request, result)
         return InvocationResult(decision=decision, tool_result=result)
-
     # -- helpers ------------------------------------------------------------
+
+    @staticmethod
+    def _scoped_key(request: RemediationRequest) -> str:
+        """Idempotency key scoped to the actor, hashed (never the raw key).
+
+        Two actors presenting the same key get different records, so one actor
+        can neither collide with nor read another actor's replayed result.
+        """
+        material = f"{request.actor}\x1f{request.idempotency_key}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _release(self, scoped_key: str, reservation_id: str) -> None:
+        try:
+            self._idempotency.release(scoped_key, reservation_id)
+        except Exception:  # noqa: BLE001 - best effort; the record TTL bounds it.
+            pass
+
+    @staticmethod
+    def _refusal(request: RemediationRequest, error_type: str, message: str) -> ToolResult:
+        return ToolResult(
+            outcome=ToolOutcome.FAILED,
+            tool=request.tool,
+            target_arn=request.target.arn,
+            changed=False,
+            message=message,
+            details={"error_type": error_type},
+        )
+
+    def _record_execution_started(self, request: RemediationRequest, digest: str) -> None:
+        self._audit_sink.record(
+            AuditEvent(
+                event_id=str(uuid4()),
+                event_type="execution.started",
+                actor=request.actor,
+                request_id=request.request_id,
+                correlation_id=request.correlation_id,
+                outcome="STARTED",
+                occurred_at=datetime.now(timezone.utc),
+                target=request.target.arn,
+                details={
+                    "tool": request.tool,
+                    "target_arn": request.target.arn,
+                    "payload_digest_prefix": digest[:16],
+                },
+            )
+        )
 
     @staticmethod
     def _payload_digest(request: RemediationRequest) -> str:
@@ -178,6 +288,7 @@ class GatewayInvocationSkeleton:
         record = request.to_record()
         canonical = json.dumps(
             {
+                "actor": record["actor"],
                 "tool": record["tool"],
                 "target_arn": record["target"]["arn"],
                 "parameters": record["parameters"],
@@ -296,3 +407,6 @@ class GatewayInvocationSkeleton:
                 },
             )
         )
+
+
+

@@ -34,6 +34,7 @@ from .contracts import (
     RemediationCommand,
     Severity,
     TargetRef,
+    ToolOutcome,
 )
 from .gateway import (
     AgentCoreGatewayClient,
@@ -45,6 +46,7 @@ from .policy import InMemoryPolicyControlPlane, PolicyActivationService
 from .reconcile import ReconcileContext, ReconciliationService
 from .testing import (
     InMemoryDecisionEvidenceRepository,
+    InMemoryDiscoveryRunStore,
     InMemoryFindingRepository,
     RecordingAuditSink,
     StaticDiscoverySource,
@@ -112,12 +114,18 @@ def run_demo() -> DemoResult:
     api = ComplianceApi(
         gateway=gateway, policy=policy, findings=repo, decision_evidence=evidence_repo
     )
-    reconciler = ReconciliationService(repo, audit)
+    run_store = InMemoryDiscoveryRunStore()
+    reconciler = ReconciliationService(repo, audit, run_store=run_store)
     admin = AuthenticatedPrincipal(actor="admin", roles=frozenset({"CCGAdmin", "CCGRemediator"}))
 
     # 1. Discovery.
     t0 = datetime(2026, 9, 15, 12, 0, tzinfo=timezone.utc)
-    DiscoveryCoordinator([StaticDiscoverySource("config", [_signal("corr-demo", t0)])], repo, audit).run("corr-demo")
+    DiscoveryCoordinator(
+        [StaticDiscoverySource("config", [_signal("corr-demo", t0)])],
+        repo,
+        audit,
+        run_store=run_store,
+    ).run("corr-demo")
     finding = next(iter(repo.list_findings()))
 
     def command() -> RemediationCommand:
@@ -167,7 +175,9 @@ def run_demo() -> DemoResult:
 
     # 4. Allow + single execution.
     allowed = api.request_remediation(admin, command())
-    tool_executions = 1 if (allowed.tool_result and allowed.tool_result.changed) else 0
+    tool_executions = (
+        1 if (allowed.tool_result and allowed.tool_result.outcome == ToolOutcome.APPLIED) else 0
+    )
     if allowed.tool_result is not None:
         reconciler.record_tool_outcome(finding.finding_id, allowed.tool_result.outcome, rec_ctx)
 
@@ -178,14 +188,16 @@ def run_demo() -> DemoResult:
     # 6. Confirming discovery run: drift is gone, so no signal is produced. The
     #    reconciler resolves the finding only because the completed, non-partial
     #    run's evidence (run ID + matching correlation) confirms it (M1).
-    confirming_run = DiscoveryCoordinator([StaticDiscoverySource("config", [])], repo, audit).run(
-        "corr-demo-2"
-    )
+    confirming_run = DiscoveryCoordinator(
+        [StaticDiscoverySource("config", [], examined_arns=[DEMO_TARGET.arn])],
+        repo,
+        audit,
+        run_store=run_store,
+    ).run("corr-demo-2")
     reconciler.confirm_from_discovery(
         finding.finding_id,
         ReconcileContext(actor="discovery-agent", correlation_id="corr-demo-2", request_id="reconcile-demo-1"),
-        run=confirming_run,
-        drift_still_present=False,
+        run_id=confirming_run.run_id,
     )
 
     final: Finding = repo.get(finding.finding_id)  # type: ignore[assignment]
@@ -241,3 +253,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

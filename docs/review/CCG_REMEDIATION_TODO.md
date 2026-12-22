@@ -82,3 +82,23 @@ Legend: 🔴 blocks enforcement deploy · 🟠 correctness/security · 🟡 hygi
 ## Traceability
 
 Full evidence and severity rationale: [`CCG_REVIEW_REPORT.md`](CCG_REVIEW_REPORT.md). Coverage mapping: [`docs/TEST_TRACEABILITY.md`](../TEST_TRACEABILITY.md). Activation sequence: ADR-0007. Runtime baseline: ADR-0008.
+
+---
+
+## Phase 9 — Remaining offline work (2026-12-21, task 9.10)
+
+Status reconciled against the 9.10 verification run (Python 3.15.2, ruff 0.16.6:
+593 pytest passed / 1 skipped, 43 Terraform tests, 73 console tests, `npm audit`
+clean, actionlint, zizmor and cfn-lint clean). No live AWS call was made.
+
+- [x] 🟠 **#48 Preflight account-ID digits — DONE** (`scripts/gate02_preflight.py`, `tests/test_gate02_preflight.py`).
+- [x] 🟠 **#79 Cedar validation mandatory in CI — DONE offline, LIVE-GATED on CI.** Soft skip removed and CLI pinned to 4.16.0; no local Cedar CLI (no `cargo`), so the first CI run is the Cedar check.
+- [x] 🟠 **#80 API authentication — DONE offline.** Claim re-assertion, CSRF header, group-gated reads, `CCG_AUTH_*` variables on the API Lambda. Open: `_build_service()` wiring and a live Cognito token check.
+- [x] 🟠 **#82 Tool safety — DONE offline.** Live tag recheck, parameter binding, confirmed rotation default-deny, tool-Lambda invoke restricted to the Gateway role. Open: confirm live that the Gateway invokes targets as its execution role.
+- [x] 🟠 **#83/#85 Package hygiene, redaction, voice framing — DONE.**
+- [x] 🟠 **#84 Durable idempotency and generation — DONE offline.** Open: DynamoDB tables and handler wiring in `modules/` (tracked with #76).
+- [x] 🟠 **#86/#87 Audit append-only denies, provider assume-role — DONE.** Wording states append-only for application roles, no Object Lock.
+- [x] 🟡 **#78 Bootstrap role — DONE offline.** `ConstraintDescription` quoted; `cfn-lint` 1.64.0 exit 0.
+- [x] 🟡 **#88/#90 Supply chain and scans — DONE offline.** Open: first CI/scan runs, `release` environment, second maintainer for code-owner review and signed commits.
+- [ ] 🔴 **#75, #76, #77, #91, #50 — OPEN, live or human gated** (tasks 7.8/7.9).
+

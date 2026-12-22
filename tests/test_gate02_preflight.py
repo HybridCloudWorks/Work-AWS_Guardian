@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -23,14 +24,28 @@ class AwsIdentityCheckTests(unittest.TestCase):
         self.assertFalse(result.ready)
         self.assertIn("not installed", result.detail)
 
-    def test_ready_and_masks_account(self) -> None:
+    def test_ready_and_redacts_account(self) -> None:
+        account = "123456789012"
+
         def fake_run(*args, **kwargs):
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"Account": "123456789012"}), stderr="")
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"Account": account}), stderr="")
 
         result = gate02.check_aws_identity(runner=fake_run, which=lambda _: "/usr/bin/aws")
         self.assertTrue(result.ready)
-        self.assertIn("9012", result.detail)  # masked to last 4
-        self.assertNotIn("123456789012", result.detail)  # full id not leaked
+        self.assertIn("<redacted>", result.detail)
+        self._assert_no_account_fragments(result.detail, account)
+
+        # The full report (what main() prints) must be clean too.
+        report = gate02.format_report([result])
+        self.assertIn("<redacted>", report)
+        self._assert_no_account_fragments(report, account)
+
+    def _assert_no_account_fragments(self, text: str, account: str) -> None:
+        self.assertIsNone(re.search(r"\d{12}", text), "12-digit run in output")
+        self.assertNotIn(account, text)
+        self.assertNotIn(account[-4:], text)  # last-four suffix
+        self.assertNotIn("*", text)  # masked forms such as ****9012
+        self.assertNotIn("\u2026", text)  # ellipsis-prefixed suffix
 
     def test_blocked_on_nonzero_exit(self) -> None:
         def fake_run(*args, **kwargs):

@@ -15,7 +15,7 @@ Checked against the repository on 2026-12-21.
 | Brief says | What the repository actually does | Tracking |
 |---|---|---|
 | "Python 3.15 Strands-compatible Discovery Agent" | Discovery is a plain Python 3.15 Lambda (`src/ccg/discovery.py`, `discovery_handler.py`). No Strands code exists. | Design decision log, item 3 |
-| "immutable/auditable JSON to private S3" | The audit bucket is private, encrypted and versioned with a 30-day lifecycle. Nothing enforces immutability: there is no Object Lock and no deny on object deletion. | #86 |
+| "immutable/auditable JSON to private S3" | The audit bucket is private, encrypted and versioned with a 30-day lifecycle. What is enforced is append-only for the application roles: the bucket policy denies them object deletion/version deletion, overwrite (`PutObject` without `If-None-Match`) and bucket policy/versioning/lifecycle changes. The deploy role and operators are not denied, and there is no Object Lock, so the records are not immutable or WORM. | #86 |
 | "Modular Terraform with `environments/poc`" | The repository root is the Terraform root, composing `modules/*`. There is no `environments/` directory. | `README-terraform.md` |
 | "CI: ... Cedar validation" | CI runs a static policy-baseline check (`scripts/validate_policy_baseline.py`). Full Cedar CLI validation is soft-skipped (`CEDAR_SOFT_SKIP`) because no pinned Cedar CLI is installed yet. | #79 |
 | "browser mic streaming, transcript, barge-in" | Voice is a read-only adapter with a mock transport (`src/ccg/voice.py`), off by default. The console has no microphone or voice UI. | `docs/AGENTCORE_CAPABILITY_RECORD.md` (Nova Sonic) |

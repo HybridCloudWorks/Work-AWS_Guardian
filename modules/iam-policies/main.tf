@@ -54,6 +54,11 @@
 # ---------------------------------------------------------------------------
 
 locals {
+  # Tool Lambdas (name_prefix-tool-*) may be invoked ONLY by the AgentCore
+  # Gateway execution role. Every application role carries an explicit deny so a
+  # future additive Allow cannot open a path around the Gateway/Cedar boundary.
+  tool_lambda_arn_pattern = "arn:aws:lambda:${var.region}:${var.account_id}:function:${var.name_prefix}-tool-*"
+  tool_invoke_actions     = ["lambda:InvokeFunction", "lambda:InvokeAsync", "lambda:InvokeFunctionUrl"]
   # CloudWatch log write, shared by the runtime roles.
   log_write_actions = [
     "logs:CreateLogStream",
@@ -108,8 +113,10 @@ data "aws_iam_policy_document" "discovery" {
     resources = [var.findings_table_arn]
   }
 
-  # Write immutable audit JSON only to the specific audit bucket, and only with
+  # Write audit JSON only to the specific audit bucket, and only with
   # server-side encryption (matches the bucket's DenyUnencryptedObjectUploads).
+  # The bucket policy additionally denies this role object deletion and
+  # overwrite of existing keys (append-only shape; no Object Lock, not WORM).
   statement {
     sid       = "WriteAuditObjects"
     effect    = "Allow"
@@ -151,6 +158,13 @@ data "aws_iam_policy_document" "discovery" {
     ]
     resources = ["*"]
   }
+  statement {
+    sid       = "DenyDirectToolLambdaInvoke"
+    effect    = "Deny"
+    actions   = local.tool_invoke_actions
+    resources = [local.tool_lambda_arn_pattern]
+  }
+
 }
 
 # --- Tool-execution role: narrow, sandbox-gated remediation -------------------
@@ -258,6 +272,13 @@ data "aws_iam_policy_document" "tool_execution" {
     ]
     resources = ["*"]
   }
+  statement {
+    sid       = "DenyDirectToolLambdaInvoke"
+    effect    = "Deny"
+    actions   = local.tool_invoke_actions
+    resources = [local.tool_lambda_arn_pattern]
+  }
+
 }
 
 # --- Control-plane role: policy activation only -------------------------------
@@ -313,6 +334,13 @@ data "aws_iam_policy_document" "control_plane" {
     ]
     resources = ["*"]
   }
+  statement {
+    sid       = "DenyDirectToolLambdaInvoke"
+    effect    = "Deny"
+    actions   = local.tool_invoke_actions
+    resources = [local.tool_lambda_arn_pattern]
+  }
+
 }
 
 # --- Audit-reader role: read-only on the audit bucket -------------------------
@@ -324,6 +352,13 @@ data "aws_iam_policy_document" "audit_reader" {
     actions   = ["s3:GetObject", "s3:ListBucket"]
     resources = [var.audit_bucket_arn, "${var.audit_bucket_arn}/*"]
   }
+  statement {
+    sid       = "DenyDirectToolLambdaInvoke"
+    effect    = "Deny"
+    actions   = local.tool_invoke_actions
+    resources = [local.tool_lambda_arn_pattern]
+  }
+
 }
 
 # --- Console/API role: read-only views + indirect activation ------------------
@@ -395,6 +430,13 @@ data "aws_iam_policy_document" "api" {
     ]
     resources = ["*"]
   }
+  statement {
+    sid       = "DenyDirectToolLambdaInvoke"
+    effect    = "Deny"
+    actions   = local.tool_invoke_actions
+    resources = [local.tool_lambda_arn_pattern]
+  }
+
 }
 
 # --- AgentCore Gateway execution role -----------------------------------------

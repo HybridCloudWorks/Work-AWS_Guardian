@@ -544,6 +544,178 @@
         "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
         "timestamp": 1797890141092
       }
+    ],
+    "9.1 Stop the preflight script printing account-ID digits (issue #48)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896401807
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896412229
+      }
+    ],
+    "9.2 Console API authentication and CSRF enforcement (issues #80, #83, #89 server side)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896401901
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896422252
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797897255621
+      }
+    ],
+    "9.3 Tool safety: live tag recheck, parameter binding, confirmed rotation as a separate action (issue #82, #85 F20)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402086
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896433739
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797897256587
+      }
+    ],
+    "9.4 Durable idempotency, actor scoping, audit-before-execute, durable generation, run-store-bound reconciliation (issue #84, #76 offline half)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402166
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797897283898
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797900185180
+      }
+    ],
+    "9.5 Voice prompt-injection framing (issue #85 F18)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402246
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797897270874
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797900186161
+      }
+    ],
+    "9.6 Terraform: provider inputs, tool-Lambda resource policies, audit append-only, console hosting headers, CORS, teardown (issues #86, #87, #89, #82)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402305
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896444793
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797897258090
+      }
+    ],
+    "9.7 CI and supply chain: SHA pins, Cedar CLI, scans, dependency review, Scorecard, release with SBOM and provenance (issues #88, #90, #79, #87)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402361
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797897297381
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797900187102
+      }
+    ],
+    "9.8 Console dependency advisories (issue #90)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402411
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896450166
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797897258610
+      }
+    ],
+    "9.9 Repository security settings (issue #88)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402465
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797902910040
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797902922962
+      }
+    ],
+    "9.10 Phase 9 integration verification and issue reconciliation": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797896402514
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797900213885
+      }
+    ],
+    "9.11 Make the mandatory Cedar validation pass for real (issue #79)": [
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797903398010
+      },
+      {
+        "executionId": "6bcc58fd-1e18-4e85-8e12-4f68f1fca2d0",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797903455965
+      }
     ]
   }
 }

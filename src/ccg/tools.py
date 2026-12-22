@@ -11,6 +11,12 @@ already authorized the call:
 
 - **Server-side safety recheck.** The target must carry `CCGDemo=true` and must
   not be `Environment=prod`. A tool never trusts that the Gateway checked this.
+- **Live tag recheck.** Immediately before any mutation the tool reads the
+  live resource's tags through the effector seam and refuses (typed FAILED, no
+  mutation) unless they carry `CCGDemo=true` and no `Environment=prod`
+  (case-insensitive). Tags on the request are never sufficient on their own.
+- **Parameter binding.** `identity`, `old_access_key_id` and `rule_id` must be
+  consistent with the target ARN; disagreement is rejected.
 - **Typed input validation.** Unsupported or malformed parameters are rejected
   as a FAILED outcome rather than guessed at.
 - **No-op on compliant.** If the observed state already matches the desired
@@ -24,9 +30,10 @@ AgentCore-generated action IDs are captured in gate 0.2 and mapped to these.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 from .authz import normalize_cidr
 from .contracts import JsonValue, RemediationRequest, TargetRef, ToolOutcome, ToolResult
@@ -72,22 +79,67 @@ class ToolInputError(ValueError):
     """Raised when a tool's parameters are unsupported or malformed."""
 
 
+class LiveRecheckError(ToolInputError):
+    """Raised when the live-state recheck before a mutation refuses or fails."""
+
+
 class Effector(Protocol):
     """Seam for the eventual least-privilege AWS mutation.
 
     A real effector performs the single approved change; the dry-run default
     records the intended change without contacting AWS.
+
+    ``read_live_tags`` MUST read the resource's current tags from the source
+    of truth (never from the request) and is called immediately before every
+    mutation. An effector that omits it, or whose read raises, causes the tool
+    to refuse (fail closed). ``dry_run`` is True for effectors that never
+    mutate; results then report ``changed=False`` and ``details.dry_run=true``.
+    An effector may also provide ``read_access_key_ids(target_arn)`` returning
+    the key IDs the IAM user owns (or None when unknown) for key binding.
     """
+
+    dry_run: bool
+
+    def read_live_tags(self, target_arn: str) -> Mapping[str, str]:
+        ...
 
     def apply(self, action: str, target_arn: str, change: Mapping[str, JsonValue]) -> None:
         ...
 
 
+#: Tags a dry-run effector reports for a target when no live fake is
+#: configured. Non-authoritative: a dry-run effector never mutates anything.
+DRY_RUN_BASELINE_LIVE_TAGS: Mapping[str, str] = {"CCGDemo": "true"}
+
+
 @dataclass(slots=True)
 class DryRunEffector(Effector):
-    """Records intended changes instead of performing them. Default effector."""
+    """Records intended changes instead of performing them. Default effector.
+
+    ``live_tags`` is a configurable fake of the live tag read: when set it maps
+    target ARN -> live tags, and an ARN missing from it fails the read (closed).
+    When ``None`` the baseline sandbox tags are returned (no live source exists
+    offline). ``live_access_key_ids`` optionally fakes IAM key ownership.
+    """
 
     performed: list[dict[str, JsonValue]] = field(default_factory=list)
+    live_tags: Mapping[str, Mapping[str, str]] | None = None
+    live_access_key_ids: Mapping[str, frozenset[str]] | None = None
+    dry_run: ClassVar[bool] = True
+
+    def read_live_tags(self, target_arn: str) -> Mapping[str, str]:
+        if self.live_tags is None:
+            return dict(DRY_RUN_BASELINE_LIVE_TAGS)
+        if target_arn not in self.live_tags:
+            raise LookupError("no live tags configured for target")
+        return dict(self.live_tags[target_arn])
+
+    def read_access_key_ids(self, target_arn: str) -> frozenset[str] | None:
+        if self.live_access_key_ids is None:
+            return None
+        if target_arn not in self.live_access_key_ids:
+            raise LookupError("no live access keys configured for target")
+        return frozenset(self.live_access_key_ids[target_arn])
 
     def apply(self, action: str, target_arn: str, change: Mapping[str, JsonValue]) -> None:
         self.performed.append({"action": action, "target_arn": target_arn, "change": dict(change)})
@@ -100,14 +152,128 @@ def _recheck_target_safety(target: TargetRef) -> None:
         raise ToolInputError("target is missing CCGDemo=true; tool must not proceed")
 
 
-def _applied(tool: str, target: TargetRef, message: str, details: Mapping[str, JsonValue]) -> ToolResult:
+def _live_tags_violation(live: object) -> str | None:
+    """Return a refusal reason when live tags are unsafe, else None."""
+    if not isinstance(live, Mapping):
+        return "live tag read returned an unusable value; refusing to mutate"
+    for key, value in live.items():
+        if (
+            isinstance(key, str)
+            and key.strip().casefold() == "environment"
+            and isinstance(value, str)
+            and value.strip().casefold() == "prod"
+        ):
+            return "live target is Environment=prod; refusing to mutate"
+    if live.get("CCGDemo") != "true":
+        return "live target is missing CCGDemo=true; refusing to mutate"
+    return None
+
+
+def _recheck_live_state(effector: Effector, target_arn: str) -> None:
+    """Read live tags through the seam; refuse unless safe. Fail closed."""
+    try:
+        live = effector.read_live_tags(target_arn)
+    except Exception as exc:  # any read failure must refuse, never proceed
+        raise LiveRecheckError("live tag read failed; refusing to mutate") from exc
+    reason = _live_tags_violation(live)
+    if reason is not None:
+        raise LiveRecheckError(reason)
+
+
+def _is_dry_run(effector: Effector) -> bool:
+    # Unknown effectors are labelled dry-run so a change is never over-claimed.
+    return getattr(effector, "dry_run", True) is not False
+
+
+def _mutate(request: RemediationRequest, effector: Effector, change: Mapping[str, JsonValue]) -> None:
+    """Live-tag recheck immediately followed by the single mutation."""
+    _recheck_live_state(effector, request.target.arn)
+    effector.apply(request.tool, request.target.arn, change)
+
+
+# --- Parameter binding to the target ARN ---------------------------------
+
+_ACCESS_KEY_ID = re.compile(r"[A-Z0-9]{4,128}")
+_INGRESS_INDEX_RULE = re.compile(r"ingress-[0-9]{1,4}")
+_RULE_TOKEN = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _arn_parts(arn: str) -> tuple[str, str]:
+    parts = arn.split(":", 5)
+    if len(parts) < 6 or parts[0] != "arn" or not parts[5]:
+        raise ToolInputError("target ARN is malformed")
+    return parts[2], parts[5]
+
+
+def bind_identity_to_target(target_arn: str, identity: str) -> None:
+    """The IAM user in the target ARN must equal ``identity`` exactly."""
+    service, resource = _arn_parts(target_arn)
+    if service != "iam" or not resource.startswith("user/"):
+        raise ToolInputError("access key rotation target must be an IAM user ARN")
+    user_name = resource.rsplit("/", 1)[1]
+    if not user_name or user_name != identity:
+        raise ToolInputError("parameter 'identity' does not match the target IAM user")
+
+
+def bind_rule_to_target(target_arn: str, rule_id: str) -> None:
+    """The rule must belong to the target security group.
+
+    Accepted forms: ``ingress-<n>`` (an index within the target group) or
+    ``<group-id>:<rule>`` / ``<group-id>/<rule>`` where ``<group-id>`` equals the
+    group in the target ARN. Anything else, including a rule of another group,
+    is rejected.
+    """
+    service, resource = _arn_parts(target_arn)
+    if service != "ec2" or not resource.startswith("security-group/"):
+        raise ToolInputError("security group correction target must be a security group ARN")
+    group = resource[len("security-group/"):]
+    if not group or "/" in group or ":" in group:
+        raise ToolInputError("target security group ARN is malformed")
+    if _INGRESS_INDEX_RULE.fullmatch(rule_id):
+        return
+    for sep in (":", "/"):
+        prefix, found, token = rule_id.partition(sep)
+        if found and prefix == group and _RULE_TOKEN.fullmatch(token):
+            return
+    raise ToolInputError("parameter 'rule_id' does not belong to the target security group")
+
+
+def bind_access_key_id(old_key_id: str) -> None:
+    if not _ACCESS_KEY_ID.fullmatch(old_key_id):
+        raise ToolInputError("parameter 'old_access_key_id' is not a valid access key ID")
+
+
+def bind_parameters_to_target(tool: str, target_arn: str, parameters: Mapping[str, JsonValue]) -> None:
+    """Reject ``identity`` / ``old_access_key_id`` / ``rule_id`` that disagree with the target.
+
+    Shared by the tool handlers and by ``finding_rules`` so both layers apply
+    the same binding. Tools without bound parameters are unaffected.
+    """
+    if tool == TOOL_SECURITY_GROUP:
+        bind_rule_to_target(target_arn, _require_str(parameters, "rule_id"))
+    elif tool == TOOL_ACCESS_KEY_ROTATION:
+        bind_identity_to_target(target_arn, _require_str(parameters, "identity"))
+        bind_access_key_id(_require_str(parameters, "old_access_key_id"))
+
+
+def _applied(
+    tool: str,
+    target: TargetRef,
+    message: str,
+    details: Mapping[str, JsonValue],
+    effector: Effector,
+) -> ToolResult:
+    dry = _is_dry_run(effector)
+    labelled = dict(details)
+    if dry:
+        labelled["dry_run"] = True
     return ToolResult(
         outcome=ToolOutcome.APPLIED,
         tool=tool,
         target_arn=target.arn,
-        changed=True,
+        changed=not dry,
         message=message,
-        details=dict(details),
+        details=labelled,
     )
 
 
@@ -122,14 +288,14 @@ def _noop(tool: str, target: TargetRef, message: str, details: Mapping[str, Json
     )
 
 
-def _failed(tool: str, target: TargetRef, message: str) -> ToolResult:
+def _failed(tool: str, target: TargetRef, message: str, error: str = "input_validation") -> ToolResult:
     return ToolResult(
         outcome=ToolOutcome.FAILED,
         tool=tool,
         target_arn=target.arn,
         changed=False,
         message=message,
-        details={"error": "input_validation"},
+        details={"error": error},
     )
 
 
@@ -141,6 +307,8 @@ def _guard(handler: Callable[[RemediationRequest, Effector], ToolResult]) -> Cal
         try:
             _recheck_target_safety(request.target)
             return handler(request, effector)
+        except LiveRecheckError as exc:
+            return _failed(request.tool, request.target, str(exc), "live_tag_recheck")
         except ToolInputError as exc:
             return _failed(request.tool, request.target, str(exc))
 
@@ -163,6 +331,7 @@ def security_group_correction(request: RemediationRequest, effector: Effector) -
     proposed_cidr = _require_str(params, "proposed_cidr")
     current_cidr = params.get("current_cidr")
 
+    bind_rule_to_target(request.target.arn, rule_id)
     if "/" not in proposed_cidr:
         raise ToolInputError("proposed_cidr must be a CIDR block")
     proposed_raw = proposed_cidr
@@ -171,16 +340,13 @@ def security_group_correction(request: RemediationRequest, effector: Effector) -
     if current_cidr in (proposed_raw, proposed_cidr):
         return _noop(request.tool, request.target, "ingress rule already compliant", {"rule_id": rule_id})
 
-    effector.apply(
-        request.tool,
-        request.target.arn,
-        {"rule_id": rule_id, "cidr": proposed_cidr},
-    )
+    _mutate(request, effector, {"rule_id": rule_id, "cidr": proposed_cidr})
     return _applied(
         request.tool,
         request.target,
         "ingress rule corrected to compliant CIDR",
         {"rule_id": rule_id, "cidr": proposed_cidr},
+        effector,
     )
 
 
@@ -201,8 +367,8 @@ def s3_encryption_enablement(request: RemediationRequest, effector: Effector) ->
             {"algorithm": algorithm},
         )
 
-    effector.apply(request.tool, request.target.arn, {"algorithm": algorithm})
-    return _applied(request.tool, request.target, "bucket encryption enabled", {"algorithm": algorithm})
+    _mutate(request, effector, {"algorithm": algorithm})
+    return _applied(request.tool, request.target, "bucket encryption enabled", {"algorithm": algorithm}, effector)
 
 
 @_guard
@@ -224,8 +390,8 @@ def compliant_tagging(request: RemediationRequest, effector: Effector) -> ToolRe
     if not to_change:
         return _noop(request.tool, request.target, "tags already compliant", {"tags": dict(desired)})
 
-    effector.apply(request.tool, request.target.arn, {"tags": to_change})
-    return _applied(request.tool, request.target, "compliance tags applied", {"tags": to_change})
+    _mutate(request, effector, {"tags": to_change})
+    return _applied(request.tool, request.target, "compliance tags applied", {"tags": to_change}, effector)
 
 
 @_guard
@@ -240,7 +406,11 @@ def access_key_rotation(request: RemediationRequest, effector: Effector) -> Tool
     params = request.parameters
     identity = _require_str(params, "identity")
     old_key_id = _require_str(params, "old_access_key_id")
-    confirm = params.get("confirm") is True
+    bind_parameters_to_target(request.tool, request.target.arn, params)
+    raw_confirm = params.get("confirm", False)
+    if not isinstance(raw_confirm, bool):
+        raise ToolInputError("parameter 'confirm' must be a boolean")
+    confirm = raw_confirm
 
     plan = {
         "identity": identity,
@@ -257,12 +427,23 @@ def access_key_rotation(request: RemediationRequest, effector: Effector) -> Tool
             {"dry_run": True, "plan": plan},
         )
 
-    effector.apply(request.tool, request.target.arn, {"rotate_identity": identity})
+    # Confirmed rotation is authorized as a distinct Cedar action
+    # (`access_key_rotation_confirmed`) that has no permit; see ADR-0004.
+    owned = getattr(effector, "read_access_key_ids", None)
+    if callable(owned):
+        try:
+            key_ids = owned(request.target.arn)
+        except Exception as exc:
+            raise LiveRecheckError("live access key read failed; refusing to mutate") from exc
+        if key_ids is not None and old_key_id not in key_ids:
+            raise LiveRecheckError("old_access_key_id does not belong to the target IAM user; refusing to mutate")
+    _mutate(request, effector, {"rotate_identity": identity})
     return _applied(
         request.tool,
         request.target,
         "access key rotation performed; replacement validated before old key disabled",
         {"dry_run": False, "plan": plan},
+        effector,
     )
 
 

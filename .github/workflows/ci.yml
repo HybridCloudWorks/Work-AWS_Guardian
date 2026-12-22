@@ -19,19 +19,14 @@ name: ci
 # -----------------------------------------------------------------------------
 #
 # -----------------------------------------------------------------------------
-# PINS STILL PENDING NETWORK VERIFICATION (CCG task 8.8)
-# These need lookups against upstream registries and are NOT done here, so no
-# commit SHA or tool version has been invented:
-#   1. Pin every third-party action to a full commit SHA (issue #88): actions/*,
-#      hashicorp/setup-terraform, terraform-linters/setup-tflint,
-#      trufflesecurity/trufflehog, and github/codeql-action in codeql.yml.
-#   2. Install a pinned Cedar CLI with a verified checksum and remove
-#      CEDAR_SOFT_SKIP from the Cedar step (issue #79).
-#   3. Add actionlint and zizmor workflow linting at pinned versions (#88).
-#   4. Add cfn-lint at a pinned, verified version for deploy/bootstrap-role.yaml
-#      (issue #78).
-#   5. Make the console `npm audit` step blocking after the first triaged
-#      baseline (issue #90).
+# SUPPLY-CHAIN PINS (CCG task 9.7, issues #88 #79 #90)
+#   - Every third-party action is pinned to a full commit SHA with the tag in a
+#     trailing comment; Dependabot (github-actions) keeps the SHAs current.
+#   - Cedar validation is mandatory: the CLI is installed at a pinned version
+#     with `cargo install --locked`; there is no soft skip.
+#   - actionlint and zizmor (pinned) lint the workflows; cfn-lint (pinned) lints
+#     deploy/bootstrap-role.yaml.
+#   - The console `npm audit` gate is blocking.
 # -----------------------------------------------------------------------------
 
 on:
@@ -52,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -62,7 +57,7 @@ jobs:
       # runtime 1.16.5"). The previously configured 1.15.8 is NOT a real
       # Terraform release (the 1.x line goes ... 1.14 -> 1.16 -> 1.17-beta;
       # there is no 1.15.x) and would fail to resolve on the runner.
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.16.5
 
@@ -90,7 +85,7 @@ jobs:
       - name: terraform test (mock-provider, credential-free)
         run: terraform test
 
-      - uses: terraform-linters/setup-tflint@v6
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6
         with:
           tflint_version: v0.59.1
       # Authenticated so the plugin download is not rate-limited (unauthenticated GitHub API calls are capped per runner IP).
@@ -101,12 +96,15 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      # crates.io cedar-policy-cli latest stable (verified 4.16.0, MSRV 1.89).
+      CEDAR_CLI_VERSION: "4.16.0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           # Latest stable line only (ADR-0008 / CCG-REQ-045): no earlier 3.x
           # runtime is supported anywhere in this repository.
@@ -140,15 +138,29 @@ jobs:
       - run: pytest -q
       - run: python scripts/validate_policy_baseline.py
 
-      # Cedar schema validation (task 1.3). The `cedar` CLI is not preinstalled
-      # on ubuntu-latest; CEDAR_SOFT_SKIP=1 downgrades a missing binary to a
-      # soft skip (logged) so CI does not hard-fail on an absent CLI, while
-      # still running full validation whenever the CLI is present. Real
-      # validation errors still fail the job. See scripts/validate_cedar.sh.
-      - name: Cedar policy validation (soft-skip if CLI absent)
+      # Cedar schema validation (task 1.3, issue #79). Mandatory: the pinned
+      # `cedar` CLI is built with `cargo install --locked` (cached under
+      # ~/.cargo, keyed by version) and scripts/validate_cedar.sh fails when the
+      # CLI is missing, has a different version, or any policy fails validation.
+      - name: Cache Cedar CLI build
+        id: cedar-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cedar-policy-cli-${{ env.CEDAR_CLI_VERSION }}-${{ runner.os }}
+      - name: Install Cedar CLI (pinned, locked)
+        if: steps.cedar-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cedar-policy-cli --version "${CEDAR_CLI_VERSION}"
+      - name: Cedar policy validation (mandatory)
         env:
-          CEDAR_SOFT_SKIP: "1"
-        run: bash scripts/validate_cedar.sh
+          CEDAR_EXPECTED_VERSION: ${{ env.CEDAR_CLI_VERSION }}
+        run: |
+          export PATH="${HOME}/.cargo/bin:${PATH}"
+          bash scripts/validate_cedar.sh
 
       - run: python scripts/seed_drift.py --help
       - run: PYTHONPATH=src python -m ccg.demo
@@ -172,20 +184,19 @@ jobs:
       run:
         working-directory: console
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24.11.1"
           cache: npm
           cache-dependency-path: console/package-lock.json
       - run: npm ci --ignore-scripts
-      # Report-only: high/critical advisories in production dependencies are
-      # printed but do not fail the job. Becomes blocking (drop `|| true`)
-      # after the first triaged baseline (issue #90).
-      - name: npm audit (report-only, high and above)
-        run: npm audit --omit=dev --audit-level=high || true
+      # Blocking (issue #90): the triaged baseline is clean (task 9.8), so any
+      # high or critical advisory in production dependencies fails the job.
+      - name: npm audit (blocking, high and above)
+        run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
       - run: npm run typecheck
       # Console unit tests added in task 5.2 (Vitest, `vitest run` via the
@@ -198,10 +209,61 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: trufflesecurity/trufflehog@v3.100.2
+      - uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           extra_args: --results=verified,unknown
+
+  # Workflow and CloudFormation linting (issues #88, #78). Tools are pinned;
+  # actionlint is downloaded from its GitHub release and verified against a
+  # SHA-256 recorded here (from the release's checksums file) before use.
+  workflow-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+      ZIZMOR_VERSION: "1.33.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install actionlint (checksum verified)
+        run: |
+          set -euo pipefail
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
+      - name: actionlint
+        run: '"${RUNNER_TEMP}/actionlint" -color'
+      - name: Install zizmor (pinned)
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/zizmor-venv"
+          "${RUNNER_TEMP}/zizmor-venv/bin/python" -m pip install --quiet "zizmor==${ZIZMOR_VERSION}"
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"${RUNNER_TEMP}/zizmor-venv/bin/zizmor" --no-progress .github/workflows'
+
+  cfn-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CFN_LINT_VERSION: "1.64.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install cfn-lint (pinned)
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/cfn-venv"
+          "${RUNNER_TEMP}/cfn-venv/bin/python" -m pip install --quiet "cfn-lint==${CFN_LINT_VERSION}"
+      - name: cfn-lint deploy/bootstrap-role.yaml
+        run: '"${RUNNER_TEMP}/cfn-venv/bin/cfn-lint" deploy/bootstrap-role.yaml'

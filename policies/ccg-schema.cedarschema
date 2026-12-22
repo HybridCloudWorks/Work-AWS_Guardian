@@ -119,6 +119,28 @@
             }
           }
         }
+      },
+      "RemediationTarget___access_key_rotation_confirmed": {
+        "memberOf": [{ "id": "CallTool" }],
+        "appliesTo": {
+          "principalTypes": ["IamEntity"],
+          "resourceTypes": ["Gateway"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "input": {
+                "type": "Record",
+                "required": true,
+                "attributes": {
+                  "access_key_id": { "type": "String",  "required": true },
+                  "username":      { "type": "String",  "required": false },
+                  "confirm":       { "type": "Boolean", "required": false },
+                  "finding_id":    { "type": "String",  "required": false }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

@@ -81,7 +81,7 @@ class GatewayBoundaryTests(unittest.TestCase):
         self.assertEqual(self.calls, 1)
         self.assertEqual(
             [event.event_type for event in self.audit.events],
-            ["gateway.decision", "remediation.execution"],
+            ["gateway.decision", "execution.started", "remediation.execution"],
         )
 
     def test_repeated_idempotency_key_does_not_execute_twice(self) -> None:

@@ -79,7 +79,100 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit" {
 
 data "aws_caller_identity" "current" {}
 
+locals {
+  # Application roles (see modules/identity) that write or read audit evidence.
+  # The deploy role and human operators are deliberately NOT listed, so an
+  # operator can still empty the bucket during teardown. Bucket-policy denies
+  # apply to these role sessions only; S3 lifecycle expiration is performed by
+  # the S3 service itself and is not subject to them.
+  application_role_arns = [
+    for suffix in var.application_role_suffixes :
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.name_prefix}-${suffix}"
+  ]
+}
+
 data "aws_iam_policy_document" "bucket" {
+  # Append-only SHAPE for application roles (not WORM). These denies stop the
+  # runtime roles from deleting objects or object versions and from replacing an
+  # existing key. They do NOT stop an account administrator or the deploy role
+  # from changing this policy, and there is no S3 Object Lock in the POC.
+  statement {
+    sid    = "DenyApplicationRoleObjectDeletion"
+    effect = "Deny"
+
+    actions = [
+      "s3:DeleteObject",
+      "s3:DeleteObjectVersion",
+    ]
+    resources = ["${aws_s3_bucket.audit.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:PrincipalArn"
+      values   = local.application_role_arns
+    }
+  }
+
+  # Overwrite path: require create-only writes. A PutObject without
+  # If-None-Match: * (s3:if-none-match header) is denied, so an existing key is
+  # never replaced by a new version. Writers must use unique keys and send the
+  # header.
+  statement {
+    sid    = "DenyApplicationRoleOverwrite"
+    effect = "Deny"
+
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.audit.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:PrincipalArn"
+      values   = local.application_role_arns
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["true"]
+    }
+  }
+
+  # Application roles must not alter the controls that give the bucket its
+  # append-only shape.
+  statement {
+    sid    = "DenyApplicationRoleBucketControlChanges"
+    effect = "Deny"
+
+    actions = [
+      "s3:PutBucketPolicy",
+      "s3:DeleteBucketPolicy",
+      "s3:PutBucketVersioning",
+      "s3:PutLifecycleConfiguration",
+    ]
+    resources = [aws_s3_bucket.audit.arn]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:PrincipalArn"
+      values   = local.application_role_arns
+    }
+  }
+
   # S3 server access log delivery. Scoped to the log/ prefix and to this bucket
   # in this account so the logging service cannot be used as a confused deputy.
   statement {

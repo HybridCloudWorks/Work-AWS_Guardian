@@ -15,6 +15,8 @@ fails when the repository reintroduces a known-unsafe policy shape:
 * missing open-internet CIDR / make_public / non-tool forbids, or forbids
   that lost their coverage of ``/0`` spellings;
 * any ``permit`` in guardrails or ``forbid`` in the permits file;
+* any permit naming the confirmed access-key rotation action, or a missing
+  unconditional forbid / schema entry for it (ADR-0004, task 9.3);
 * placeholders removed while the header still claims "Intent stubs" (or the
   reverse), because placeholders are deliberate activation blockers (ADR-0007).
 
@@ -32,6 +34,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PERMITS = ROOT / "policies" / "remediation-permits.cedar"
 GUARDRAILS = ROOT / "policies" / "guardrails.cedar"
 SCHEMA = ROOT / "policies" / "ccg-schema.cedarschema"
+
+#: Confirmed access-key rotation (ADR-0004). Must never be permitted.
+CONFIRMED_ROTATION_ACTION = "RemediationTarget___access_key_rotation_confirmed"
 
 _POLICY_START = re.compile(r"\b(permit|forbid)\s*\(")
 _PLACEHOLDER = re.compile(r"<[A-Z][A-Z0-9_]*>")
@@ -181,9 +186,41 @@ def check_guardrails(raw: str, optional_attrs: set[str]) -> list[str]:
     return errors
 
 
+def check_confirmed_rotation(permits_text: str, guardrails_text: str, schema_text: str) -> list[str]:
+    """ADR-0004: the confirmed-rotation action is never permitted.
+
+    * no permit in either file may mention the confirmed action;
+    * guardrails.cedar keeps an unconditional forbid pinned to it;
+    * the schema declares it, so the forbid type-checks.
+    """
+    errors: list[str] = []
+    for name, raw in (("remediation-permits.cedar", permits_text), ("guardrails.cedar", guardrails_text)):
+        for kind, body in split_policies(strip_comments(raw)):
+            if kind == "permit" and CONFIRMED_ROTATION_ACTION in body:
+                errors.append(f"{name}: a permit names {CONFIRMED_ROTATION_ACTION}; it must never be permitted")
+    forbids = [
+        body for kind, body in split_policies(strip_comments(guardrails_text)) if kind == "forbid"
+    ]
+    pinned = re.compile(
+        rf'action\s*==\s*AgentCore::Action::"{re.escape(CONFIRMED_ROTATION_ACTION)}"'
+    )
+    if not any(
+        pinned.search(b) and not re.search(r"\b(when|unless)\b", b) for b in forbids
+    ):
+        errors.append(
+            f"guardrails.cedar: missing unconditional forbid for {CONFIRMED_ROTATION_ACTION}"
+        )
+    actions = json.loads(schema_text).get("AgentCore", {}).get("actions", {})
+    if CONFIRMED_ROTATION_ACTION not in actions:
+        errors.append(f"ccg-schema.cedarschema: {CONFIRMED_ROTATION_ACTION} is not declared")
+    return errors
+
+
 def run_checks(permits_text: str, guardrails_text: str, schema_text: str) -> list[str]:
-    return check_permits(permits_text) + check_guardrails(
-        guardrails_text, optional_input_attrs(schema_text)
+    return (
+        check_permits(permits_text)
+        + check_guardrails(guardrails_text, optional_input_attrs(schema_text))
+        + check_confirmed_rotation(permits_text, guardrails_text, schema_text)
     )
 
 

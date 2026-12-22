@@ -29,12 +29,12 @@ from uuid import uuid4
 
 from .contracts import (
     AuditEvent,
-    DiscoveryRun,
     Finding,
     FindingStatus,
     ToolOutcome,
 )
-from .ports import AuditSink, FindingRepository
+from .inmemory import InMemoryToolOutcomeLedger
+from .ports import AuditSink, DiscoveryRunStore, FindingRepository, ToolOutcomeLedger
 
 # Observability note (P1.4): the reconciler deliberately emits NO tool-outcome
 # metrics. Tool outcomes (APPLIED/NOOP/FAILED) are counted exactly once at the
@@ -160,9 +160,19 @@ def is_allowed_transition(current: FindingStatus, target: FindingStatus) -> bool
 class ReconciliationService:
     """Single authority for finding-status transitions."""
 
-    def __init__(self, repository: FindingRepository, audit_sink: AuditSink | None = None) -> None:
+    def __init__(
+        self,
+        repository: FindingRepository,
+        audit_sink: AuditSink | None = None,
+        run_store: DiscoveryRunStore | None = None,
+        outcome_ledger: ToolOutcomeLedger | None = None,
+    ) -> None:
         self._repository = repository
         self._audit_sink = audit_sink
+        # Without a run store no confirmation can be corroborated: every
+        # ``confirm_from_discovery`` is rejected (fail closed).
+        self._run_store = run_store
+        self._outcomes: ToolOutcomeLedger = outcome_ledger or InMemoryToolOutcomeLedger()
 
     # --- lifecycle steps -------------------------------------------------
 
@@ -178,42 +188,49 @@ class ReconciliationService:
     def record_tool_outcome(self, finding_id: str, outcome: ToolOutcome, context: ReconcileContext) -> Finding:
         """Record what the tool reported. This never resolves the finding."""
         target = _TOOL_OUTCOME_TO_STATUS[outcome]
-        return self._transition(
+        updated = self._transition(
             finding_id,
             target,
             context,
             event_type="reconcile.tool_outcome",
             details={"tool_outcome": outcome.value},
         )
+        self._outcomes.record(finding_id, outcome, datetime.now(timezone.utc))
+        return updated
 
     def confirm_from_discovery(
         self,
         finding_id: str,
         context: ReconcileContext,
         *,
-        run: DiscoveryRun | None,
-        drift_still_present: bool,
+        run_id: str,
     ) -> Finding:
-        """Apply a confirming discovery read bound to run evidence (M1).
+        """Apply a confirming discovery read bound to *stored* run evidence.
 
-        The confirmation must reference the completed discovery run that
-        produced the clean read: ``run`` must be provided, must not be partial
-        (no source failures), and its correlation ID must match the
-        reconciliation context. A reference-less, partial, or mismatched
-        confirmation is rejected and audited (CCG-REQ-042, ACC-17) — it never
-        resolves the finding.
+        The run is loaded from the run store by ``run_id``; callers never supply
+        run contents or a drift flag. The confirmation is rejected and audited
+        (CCG-REQ-042, ACC-17) unless the stored run:
 
-        If drift is gone and the finding is in a post-remediation success/no-op
-        state, resolve it. If drift is still present, the finding is not
-        resolved (left as-is); an uncertain/failed prior outcome therefore never
-        becomes RESOLVED without a clean read.
+        * exists;
+        * is not partial (no source failures);
+        * carries the correlation ID of the reconciliation context;
+        * examined the finding's target resource; and
+        * started at or after the finding's recorded tool outcome, so the read
+          reflects the post-remediation state.
+
+        Drift is derived from the run's stored observations. If the run observed
+        the finding's drift, the finding is left as-is. Otherwise a finding in a
+        post-remediation success/no-op state moves to ``RESOLVED``; an uncertain or
+        failed prior outcome never becomes ``RESOLVED`` from a clean read alone.
         """
         finding = self._require(finding_id)
-        if run is None:
-            self._reject_resolution(finding_id, context, "missing_discovery_run_reference")
+        record = self._run_store.get(run_id) if (self._run_store is not None and run_id) else None
+        if record is None:
+            self._reject_resolution(finding_id, context, "unknown_discovery_run")
             raise UncorroboratedResolutionError(
-                "resolution confirmation lacks a discovery-run reference; rejecting"
+                "resolution confirmation references an unknown discovery run; rejecting"
             )
+        run = record.run
         if run.partial or run.failures:
             self._reject_resolution(finding_id, context, "partial_discovery_run")
             raise UncorroboratedResolutionError(
@@ -224,9 +241,25 @@ class ReconciliationService:
             raise UncorroboratedResolutionError(
                 "resolution confirmation correlation ID does not match the discovery run; rejecting"
             )
-        if drift_still_present:
-            # Nothing to resolve; a fresh discovery run already re-observed drift
-            # and updated the finding via the normal merge path.
+        if finding.target.arn not in record.examined_arns:
+            self._reject_resolution(finding_id, context, "resource_not_examined")
+            raise UncorroboratedResolutionError(
+                "discovery run did not examine the finding's resource; rejecting"
+            )
+        if finding.status in _RESOLVABLE_FROM:
+            recorded = self._outcomes.get(finding_id)
+            if recorded is None:
+                self._reject_resolution(finding_id, context, "tool_outcome_time_unknown")
+                raise UncorroboratedResolutionError(
+                    "no recorded tool outcome time for the finding; rejecting"
+                )
+            if run.started_at < recorded[1]:
+                self._reject_resolution(finding_id, context, "run_predates_tool_outcome")
+                raise UncorroboratedResolutionError(
+                    "discovery run started before the tool outcome; rejecting"
+                )
+        if finding_id in record.observed_finding_ids:
+            # Drift re-observed by this run: nothing to resolve.
             return finding
         if finding.status not in _RESOLVABLE_FROM:
             # Not in a resolvable state (e.g. still OPEN, FAILED, or REQUESTED):
@@ -243,7 +276,6 @@ class ReconciliationService:
                 "discovery_correlation_id": run.correlation_id,
             },
         )
-
     def _reject_resolution(
         self, finding_id: str, context: ReconcileContext, reason: str
     ) -> None:
@@ -305,3 +337,4 @@ class ReconciliationService:
                 )
             )
         return updated
+

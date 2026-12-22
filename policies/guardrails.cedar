@@ -75,6 +75,15 @@
 //   ranges is not added here because it would change which remediations are
 //   permitted; that is a product decision for a maintainer.
 //
+//   7. Added (task 9.3, issues #82/#85, ADR-0004): confirmed access-key rotation
+//      is a distinct action, RemediationTarget___access_key_rotation_confirmed.
+//      It has NO permit in remediation-permits.cedar (default deny) and an
+//      unconditional forbid below. Dry-run rotation stays on
+//      RemediationTarget___access_key_rotation. Never add a permit for the
+//      confirmed action; scripts/validate_policy_baseline.py fails if one
+//      appears or if this forbid is removed. The schema file is JSON and cannot
+//      carry comments, so the rationale lives here and in ADR-0004.
+//
 // REFERENCES:
 //   AGENTCORE_CAPABILITY_RECORD.md §1.3 (action format), §1.5 (resource),
 //   §1.6 (context), §2 (CCGDemo/Environment enforcement)
@@ -107,6 +116,15 @@ forbid(
   context.input has make_public &&
   context.input.make_public == true
 };
+
+// Forbid confirmed (real) access-key rotation outright (ADR-0004). Defense in
+// depth on top of default deny: a permit for this action could never override it.
+// PLACEHOLDER — replace <GATEWAY_ARN> with the deployed gateway ARN.
+forbid(
+  principal,
+  action == AgentCore::Action::"RemediationTarget___access_key_rotation_confirmed",
+  resource == AgentCore::Gateway::"<GATEWAY_ARN>"
+);
 
 // Forbid any action that is not an MCP tool call (i.e. not in the CallTool
 // action group). All four registered CCG tools inherit from CallTool → Mcp.

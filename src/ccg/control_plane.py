@@ -48,7 +48,13 @@ from .contracts import (
     PolicyEnforcementMode,
     PolicyState,
 )
-from .policy import PolicyControlPlaneTransport, PropagationUncertainError
+from .inmemory import InMemoryPolicyGenerationStore
+from .policy import (
+    PolicyControlPlaneTransport,
+    PropagationUncertainError,
+    StaleGenerationError,
+)
+from .ports import PolicyGenerationStore
 
 #: Terminal success status for a policy on the control plane (capability §1.8).
 POLICY_STATUS_ACTIVE: str = "ACTIVE"
@@ -98,8 +104,15 @@ class AgentCoreControlPlaneClient(Protocol):
         """``GetPolicy`` — return the current policy's effective state/status."""
         ...
 
-    def update_policy(self, enforcement_mode: str) -> UpdatePolicyResponse:
-        """``UpdatePolicy(enforcementMode=...)`` — returns 202 + request ID."""
+    def update_policy(
+        self, enforcement_mode: str, policy_set_version: str | None = None
+    ) -> UpdatePolicyResponse:
+        """``UpdatePolicy(enforcementMode=...)`` — returns 202 + request ID.
+
+        ``policy_set_version`` is the approved version the caller expects to
+        become effective; the service verifies the effective version after
+        propagation rather than trusting this call.
+        """
         ...
 
 
@@ -125,15 +138,17 @@ class AgentCoreControlPlaneTransport(PolicyControlPlaneTransport):
         client: AgentCoreControlPlaneClient,
         policy_engine_id: str,
         initial_generation: int = 0,
+        generation_store: PolicyGenerationStore | None = None,
     ) -> None:
         self._client = client
         self._policy_engine_id = policy_engine_id
         # The live UpdatePolicy model has no ETag/generation. Generation is the
-        # application-level concurrency token (capability record §3): the service
-        # reads it via get_state() and the transport advances it once — and only
-        # once — a change is confirmed propagated. This keeps generation the
-        # single source of truth without a second conflicting guard.
-        self._generation = initial_generation
+        # application-level concurrency token (capability record §3), persisted in
+        # a durable store (issue #84) so a fresh instance (cold start, another
+        # Lambda) sees the same value. ``update_policy_set`` claims the next
+        # generation with a conditional advance BEFORE calling UpdatePolicy, so two
+        # instances racing from the same generation cannot both apply.
+        self._generations = generation_store or InMemoryPolicyGenerationStore(initial_generation)
 
     # -- reads --------------------------------------------------------------
 
@@ -159,7 +174,9 @@ class AgentCoreControlPlaneTransport(PolicyControlPlaneTransport):
             raise RuntimeError(
                 f"policy is in failure state {current['status']} before update; refusing"
             )
-        response = self._client.update_policy(enforcement_mode.value)
+        if not self._generations.advance(request.expected_generation):
+            raise StaleGenerationError("policy generation changed since it was read")
+        response = self._client.update_policy(enforcement_mode.value, request.requested_version)
         if response["status"] in POLICY_FAILED_STATUSES:
             raise RuntimeError(f"UpdatePolicy returned failure status {response['status']}")
         # The returned state reflects the *requested* mode; it is not confirmed
@@ -190,9 +207,6 @@ class AgentCoreControlPlaneTransport(PolicyControlPlaneTransport):
             if last_status == POLICY_STATUS_ACTIVE and _enforcement_mode(
                 policy["enforcementMode"]
             ) is expected_mode:
-                # Advance the application-level concurrency token exactly once,
-                # on confirmed propagation.
-                self._generation += 1
                 return self._to_state(policy)
         raise PropagationUncertainError(
             f"policy did not reach {expected_mode}/ACTIVE within {attempts} attempts "
@@ -211,7 +225,8 @@ class AgentCoreControlPlaneTransport(PolicyControlPlaneTransport):
             policy_engine_id=policy.get("policyEngineId") or self._policy_engine_id,
             policy_set_version=policy["policySetVersion"],
             enforcement_mode=_enforcement_mode(policy["enforcementMode"]),
-            generation=self._generation,
+            generation=self._generations.get(),
             updated_by="agentcore-control-plane",
             updated_at=datetime.now(timezone.utc),
         )
+

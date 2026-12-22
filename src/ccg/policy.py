@@ -45,6 +45,16 @@ class PropagationUncertainError(RuntimeError):
     """
 
 
+class StaleGenerationError(RuntimeError):
+    """The durable generation store rejected a conditional advance.
+
+    Another actor (possibly on another instance) changed the policy generation
+    after this request read it. The request is rejected without touching the
+    remote policy engine; in particular it must NOT trigger deny-safe
+    reconciliation, which would undo the winner's change.
+    """
+
+
 class PolicyControlPlaneTransport(Protocol):
     """Narrow control-plane seam. Every transport MUST implement all members.
 
@@ -161,6 +171,8 @@ class PolicyActivationService:
             # requested mode. An unconfirmed propagation is uncertain and must
             # fail closed exactly like an update failure.
             state = self._transport.confirm_propagation(desired_mode, self._propagation_attempts)
+        except StaleGenerationError:
+            return self._reject(request, self._transport.get_state(), "stale policy generation")
         except PropagationUncertainError:
             return self._fail_closed(
                 request,
@@ -174,6 +186,19 @@ class PolicyActivationService:
                 desired_mode,
                 failure_detail="update",
                 base_message="policy update failed",
+            )
+
+        # Verify what actually became effective: the propagated version and mode
+        # must equal what was requested. A mismatch is uncertain and fails closed.
+        if (
+            state.policy_set_version != request.requested_version
+            or state.enforcement_mode is not desired_mode
+        ):
+            return self._fail_closed(
+                request,
+                desired_mode,
+                failure_detail="version_mismatch",
+                base_message="effective policy does not match the requested version/mode",
             )
 
         outcome = ActivationOutcome.ACTIVATED if request.activate else ActivationOutcome.DEACTIVATED
@@ -342,7 +367,7 @@ class InMemoryPolicyControlPlane(PolicyControlPlaneTransport):
         if request.request_id in self._request_ids:
             raise RuntimeError("replayed control-plane request")
         if request.expected_generation != self._state.generation:
-            raise RuntimeError("stale control-plane generation")
+            raise StaleGenerationError("stale control-plane generation")
         self._request_ids.add(request.request_id)
         self._state = PolicyState(
             policy_engine_id=self._state.policy_engine_id,
@@ -392,3 +417,4 @@ class InMemoryPolicyControlPlane(PolicyControlPlaneTransport):
         state, _ = self.update_policy_set(request, PolicyEnforcementMode.LOG_ONLY)
         self._pending_mode = None
         return state
+

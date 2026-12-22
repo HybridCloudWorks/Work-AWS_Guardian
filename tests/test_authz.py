@@ -87,6 +87,34 @@ class AuthzOrderingTests(unittest.TestCase):
         self.assertEqual(d.decision, Decision.DENY)
 
 
+class ConfirmedRotationTests(unittest.TestCase):
+    """Task 9.3 / ADR-0004: confirmed rotation is a separate action with no permit."""
+
+    def _rot(self, **params):
+        return req(tool="access_key_rotation", parameters=params)
+
+    def test_confirmed_rotation_denied_even_with_active_permit(self) -> None:
+        d = decide_with(self._rot(confirm=True), permit_active=True)
+        self.assertEqual(d.decision, Decision.DENY)
+        self.assertEqual(d.matched_policy_ids, ("always-deny-confirmed-access-key-rotation",))
+        self.assertEqual(d.action_id, to_cedar_action_id("access_key_rotation_confirmed"))
+
+    def test_dry_run_rotation_stays_on_existing_action(self) -> None:
+        for params in ({}, {"confirm": False}):
+            with self.subTest(params=params):
+                d = decide_with(self._rot(**params), permit_active=True)
+                self.assertEqual(d.decision, Decision.ALLOW)
+                self.assertEqual(d.action_id, to_cedar_action_id("access_key_rotation"))
+
+    def test_prod_forbid_still_wins_for_confirmed_rotation(self) -> None:
+        d = decide_with(
+            req(tool="access_key_rotation", tags={"CCGDemo": "true", "Environment": "prod"},
+                parameters={"confirm": True}),
+            permit_active=True,
+        )
+        self.assertEqual(d.decision, Decision.DENY)
+
+
 class GlobalOpenIngressNormalizationTests(unittest.TestCase):
     """Issue #82: any /0 spelling, or an unparseable CIDR, hits the global-open forbid."""
 

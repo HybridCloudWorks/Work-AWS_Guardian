@@ -12,3 +12,9 @@ variable "enable_access_logging" {
   type        = bool
   default     = true
 }
+
+variable "application_role_suffixes" {
+  description = "Suffixes of the application roles (name_prefix-<suffix>) that are denied object deletion, overwrite and bucket-control changes on the audit bucket. Must match modules/identity role names. The deploy role is intentionally excluded so teardown can empty the bucket."
+  type        = list(string)
+  default     = ["discovery", "tool-exec", "ctrl-plane", "audit-reader", "api"]
+}

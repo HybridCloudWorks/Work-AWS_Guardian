@@ -358,19 +358,32 @@ class MalformedContextTests(unittest.TestCase):
         self.assertEqual(d.decision, Decision.ALLOW)
 
     def test_access_key_rotation_confirm_false_allows_at_cedar_layer(self) -> None:
-        """Cedar does not check confirm; dry-run enforcement is at the Lambda layer."""
+        """Dry-run rotation (confirm=false) stays on the permitted action."""
         d = _decide(
             _req(tool=TOOL_ACCESS_KEY_ROTATION, parameters={"confirm": False}),
             permit_active=True,
         )
         self.assertEqual(d.decision, Decision.ALLOW)
+        self.assertEqual(d.action_id, to_cedar_action_id(TOOL_ACCESS_KEY_ROTATION))
 
-    def test_access_key_rotation_confirm_true_also_allows_at_cedar_layer(self) -> None:
+    def test_access_key_rotation_confirm_true_is_denied_as_separate_action(self) -> None:
+        """Task 9.3 / ADR-0004: confirmed rotation is a distinct action with no permit."""
+        for confirm in (True, "true", 1, None):
+            with self.subTest(confirm=confirm):
+                d = _decide(
+                    _req(tool=TOOL_ACCESS_KEY_ROTATION, parameters={"confirm": confirm}),
+                    permit_active=True,
+                )
+                self.assertEqual(d.decision, Decision.DENY)
+                self.assertEqual(d.matched_policy_ids, ("always-deny-confirmed-access-key-rotation",))
+                self.assertEqual(d.action_id, to_cedar_action_id("access_key_rotation_confirmed"))
+
+    def test_confirmed_rotation_denied_when_permits_inactive(self) -> None:
         d = _decide(
             _req(tool=TOOL_ACCESS_KEY_ROTATION, parameters={"confirm": True}),
-            permit_active=True,
+            permit_active=False,
         )
-        self.assertEqual(d.decision, Decision.ALLOW)
+        self.assertEqual(d.decision, Decision.DENY)
 
     def test_unrecognised_extra_parameters_are_ignored(self) -> None:
         """Extra parameters that Cedar does not evaluate must not cause a deny."""

@@ -11,12 +11,25 @@ Gateway schema, boto3 transports, Cognito, Terraform-applied sandbox) still
 requires the sandbox account; "gated on 0.3" is the equivalent for live Nova
 Sonic voice.
 
-**Last updated:** 2026-12-21 · Suite: run `PYTHONPATH=src python -m pytest tests/` for
-the live count (the Phase 7 hardening tests added 2026-12-21 extend the prior
-offline suite of **346 Python tests** (+143 subtests)); **15 Terraform tests**
-across 4 `*.tftest.hcl` files (`terraform test`); **14 console tests**
-(`cd console && npm test`). This file, not the README, is the single source of
-truth for test counts and coverage claims.
+**Last updated:** 2026-12-21 (Phase 9 integration, task 9.10) · Suite, as run on
+CPython 3.15.2 with ruff 0.16.6: **593 Python tests passed, 1 skipped** (the
+skip is `tests/test_sandbox_e2e.py`, which needs `CCG_SANDBOX_E2E=1` and gate 0.2);
+**43 Terraform tests** across 6 `*.tftest.hcl` files (`terraform test`, mock
+provider, plan-mode); **73 console tests** in 4 files (`cd console && npm test`).
+Run `PYTHONPATH=src python -m pytest -q` for the live count. This file, not the
+README, is the single source of truth for test counts and coverage claims.
+
+## Phase 9 coverage (issues #48, #78-#90)
+| Area | Covered by | Notes |
+|---|---|---|
+| Preflight prints no account-ID digits (#48) | `test_gate02_preflight` | no 12-digit run, last four, or mask in any output |
+| API claim re-assertion, CSRF header, JSON content type (#80) | `test_api_auth_claims`, `test_http`, `test_lambda_handlers` (`FakeTokenVerifier` now in `tests/fakes_auth.py`, absent from the package) | `tests/phase9_terraform.tftest.hcl` runs `console_api_lambda_gets_auth_env` and two rejection runs assert the four `CCG_AUTH_*` Lambda variables and their validation; the handler still returns 503 until `_build_service()` is wired |
+| Live tag recheck, parameter binding, confirmed rotation denied (#82) | `test_tools`, `test_authz`, `test_finding_rules`, `test_policy_baseline`, `test_policy_scenarios` | confirmed rotation has a forbid and no permit (default deny); the policy baseline script enforces it |
+| Durable idempotency, actor scoping, audit-before-execute, generation store, run store (#84) | `test_durable_idempotency`, `test_durable_policy_and_runs`, `test_reconcile`, `test_teardown` | DynamoDB adapters run against a fake client; no boto3 |
+| Voice prompt-injection framing, session consent (#85) | `test_voice` | |
+| Provider assume-role inputs, tool-Lambda invoke restriction, audit append-only denies, console hosting headers, exact-origin CORS, Cognito teardown input (#82, #86, #87, #89) | `tests/phase9_terraform.tftest.hcl`, `tests/iam_negative_permissions.tftest.hcl` | audit denies are append-only for application roles; no Object Lock |
+| CI and supply chain (#78, #79, #88, #90) | static: `actionlint` 1.7.12 and `zizmor` 1.33.1 clean on `.github/workflows`; `cfn-lint` 1.64.0 clean on `deploy/bootstrap-role.yaml` | the workflows themselves have not run; Cedar CLI validation is first exercised by CI |
+| Console dependency advisories (#90) | `npm audit` reports 0 vulnerabilities | |
 
 ## Faithful-transport (FT) legend
 

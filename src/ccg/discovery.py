@@ -24,7 +24,13 @@ from .contracts import (
     FindingStatus,
 )
 from .observability import Metric, MetricSink, NullMetricSink
-from .ports import AuditSink, DiscoverySource, FindingRepository
+from .ports import (
+    AuditSink,
+    DiscoveryRunRecord,
+    DiscoveryRunStore,
+    DiscoverySource,
+    FindingRepository,
+)
 
 # Statuses that represent an in-flight or terminal remediation lifecycle. A
 # fresh discovery observation must not silently drag these back to OPEN; only a
@@ -132,8 +138,10 @@ class DiscoveryCoordinator:
         repository: FindingRepository,
         audit_sink: AuditSink | None = None,
         metrics: MetricSink | None = None,
+        run_store: DiscoveryRunStore | None = None,
     ) -> None:
         self._sources = tuple(sources)
+        self._run_store = run_store
         self._repository = repository
         self._audit_sink = audit_sink
         self._metrics = metrics or NullMetricSink()
@@ -148,9 +156,19 @@ class DiscoveryCoordinator:
         # Dedup identical signals within a single run so a source that emits a
         # duplicate cannot inflate counts or double-bump a revision.
         seen_in_run: set[str] = set()
+        # Run observations persisted for reconciliation (issue #76): resources the
+        # run examined and the findings whose drift it observed.
+        examined: set[str] = set()
+        observed: set[str] = set()
 
         for source in self._sources:
             try:
+                # A source examines only the resources it declares (plus any it
+                # emitted a signal for). A source that declares nothing proves
+                # nothing about a resource being clean.
+                declared = getattr(source, "examined_resources", None)
+                if callable(declared):
+                    examined.update(declared())
                 signals: Iterable[DiscoverySignal] = source.collect(correlation_id)
                 for signal in signals:
                     if signal.correlation_id != correlation_id:
@@ -158,6 +176,8 @@ class DiscoveryCoordinator:
                         continue
                     signals_seen += 1
                     candidate = normalize_signal(signal)
+                    examined.add(signal.target.arn)
+                    observed.add(candidate.finding_id)
                     if candidate.finding_id in seen_in_run:
                         continue
                     seen_in_run.add(candidate.finding_id)
@@ -189,6 +209,15 @@ class DiscoveryCoordinator:
             partial=bool(failures),
         )
 
+        if self._run_store is not None:
+            self._run_store.save(
+                DiscoveryRunRecord(
+                    run=result,
+                    examined_arns=frozenset(examined),
+                    observed_finding_ids=frozenset(observed),
+                )
+            )
+
         # Emit run-level metrics. `outcome` is a low-cardinality class, never a
         # secret or ARN. A run that saw at least one failure is PARTIAL; a run
         # where every source failed and nothing was collected is a full failure.
@@ -218,3 +247,4 @@ class DiscoveryCoordinator:
                 )
             )
         return result
+
