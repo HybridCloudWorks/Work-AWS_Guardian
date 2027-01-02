@@ -728,6 +728,18 @@
         "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
         "timestamp": 1797917390640
       }
+    ],
+    "10.2 Make the Checkov scan blocking (issue #90)": [
+      {
+        "executionId": "4fd58631-f55f-4170-88fb-e2ec1b91e89e",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797920919783
+      },
+      {
+        "executionId": "4fd58631-f55f-4170-88fb-e2ec1b91e89e",
+        "chatSessionId": "sess_d0fe3982-130e-40bf-9864-be09b743d1d8",
+        "timestamp": 1797920928607
+      }
     ]
   }
 }

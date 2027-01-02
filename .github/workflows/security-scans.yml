@@ -1,9 +1,10 @@
 name: security-scans
 
-# Report-only security scanning (issue #88). Findings are uploaded to code
-# scanning as SARIF where the tool supports it; a finding never fails the run
-# (scan steps are continue-on-error), but a tool that cannot be installed or run
-# shows up as an annotation. Every scanner here is read-only: no credentials,
+# Security scanning (issue #88). Findings are uploaded to code scanning as SARIF
+# where the tool supports it. The Checkov job is blocking (issue #90); every
+# other scanner is report-only (its scan step is continue-on-error), but a tool
+# that cannot be installed or run shows up as an annotation. Every scanner here
+# is read-only: no credentials,
 # no cloud calls, no writes except the SARIF upload.
 #
 # Pull requests from forks cannot write code-scanning results, so the SARIF
@@ -108,15 +109,16 @@ jobs:
           set -euo pipefail
           python3 -m venv "${RUNNER_TEMP}/checkov-venv"
           "${RUNNER_TEMP}/checkov-venv/bin/python" -m pip install --quiet "checkov==${CHECKOV_VERSION}"
-      - name: Checkov (Terraform, report-only)
-        continue-on-error: true
+      # Blocking (issue #90): the baseline has 0 unsuppressed findings, so any
+      # new unsuppressed Checkov finding fails this job.
+      - name: Checkov (Terraform, blocking)
         run: >-
           "${RUNNER_TEMP}/checkov-venv/bin/checkov"
-          --directory . --framework terraform --soft-fail
+          --directory . --framework terraform
           --skip-path '\.terraform' --skip-path '\.venv' --skip-path 'node_modules'
           --output sarif --output-file-path checkov-out
       - name: Upload SARIF
-        if: ${{ !cancelled() && hashFiles('checkov-out/results_sarif.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ always() && hashFiles('checkov-out/results_sarif.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: checkov-out/results_sarif.sarif

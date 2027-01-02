@@ -187,12 +187,12 @@
   - **Done (2026-12-21):** ADR-0007 records the five-step sequence and the tag-gate/Cedar split; `remediation-permits.cedar` already carries the activation gates and placeholder blockers in its header; `enable_agentcore_gateway` remains `false`.
   - _Requirements: CCG-REQ-014, CCG-REQ-015, CCG-REQ-016_
 
-- [~] 7.8 Complete the live capability capture (gate 0.2 remainder)
+- [ ] 7.8 Complete the live capability capture (gate 0.2 remainder)
   - Perform the minimal, reviewed sandbox schema-capture deploy; fill the blocked `AGENTCORE_CAPABILITY_RECORD.md` fields (gateway ID/ARN, generated action strings, tool-count and schema-size limits, HCP OIDC provider/run-role rows); replace the permit-file placeholders with confirmed identifiers; verify the `python3.15` Lambda runtime identifier exists in the sandbox region.
   - **Exit:** no REQUIRED capability-record field remains BLOCKED and the permit file contains only analyzer-verifiable identifiers.
   - _Requirements: CCG-REQ-013, CCG-REQ-020_
 
-- [~] 7.9 Validate activation-to-enforcement propagation on the real transport (P0.3 live remainder)
+- [ ] 7.9 Validate activation-to-enforcement propagation on the real transport (P0.3 live remainder)
   - Exercise the audited activation flow against the real AgentCore control plane and confirm enforcement-mode propagation is observed and reconciled, with deny-safe rollback on induced uncertainty.
   - **Exit:** propagation and rollback evidence exists from the live path, not only the emulator.
   - _Requirements: CCG-REQ-008, CCG-REQ-016_
@@ -442,6 +442,11 @@ The owner approved work on all open issues. Live-AWS items (#75, #76, #77, #91, 
   - **Done (2026-12-21), PR #97 (branch `checkov-triage`, commit d298cb7, not merged):** the code-scanning API returned no Checkov alerts for `main` (the SARIF had not yet been ingested there), so the 15 findings were reproduced locally with Checkov 3.4.15 (the CI pin): 15 failed, 172 passed. **Fixed (3):** console-hosting bucket versioning (CKV_AWS_21), noncurrent-version lifecycle (CKV2_AWS_61), access logging to the audit bucket under `log/console/` (CKV_AWS_18; audit bucket policy gained the optional `additional_log_source_bucket_arns`, default empty, and the root passes the `<name_prefix>-console-*` pattern only when `enable_console_hosting`). **Suppressed inline (12)** with reason and ADR/cost rule, recorded in `docs/security/SECURITY_ASSESSMENT_PLAN.md` section 7 (reviewer "owner (approved 2026-12-21)", expiry 2027-03-21). CKV2_AWS_42: no domain, so no custom certificate and the TLS minimum is not configurable with the default CloudFront certificate. CKV_AWS_356: the `*` resources are on read-only actions without resource-level support and on the Deny boundary, so it is suppressed, not scoped. A tftest (`console_hosting_versioning_lifecycle_logging`) covers the three fixes. No `enable_*` default changed; no apply. **Commands (repo root, Windows):** `terraform fmt -check -recursive` exit 0; `terraform init -backend=false -lockfile=readonly` exit 0; `terraform validate` exit 0; `terraform test` 44 passed, 0 failed, exit 0; `checkov --directory . --framework terraform` (a clean copy without `.terraform`) 175 passed, 0 failed, 12 skipped, exit 0. **CI on PR #97:** the `Checkov` code-scanning check and the `checkov`, `terraform`, `python`, `console`, CodeQL, Semgrep and secret-scan jobs all passed; the CI SARIF has 12 results, every one carrying an `inSource` suppression. **Caveat:** the `checkov` job is `--soft-fail`, so its green status alone proves nothing; the evidence is the 12 suppressed results above. GitHub still lists those 12 as open code-scanning alerts (it does not auto-dismiss SARIF suppressions); dismissing them as "won't fix" with the register reference is left to the owner. Cross-module caveat: the audit log-delivery policy lives in another module, so on a first apply of console hosting S3 may reject the logging target until the policy lands; re-run apply if so.
   - _Requirements: CCG-REQ-036, CCG-REQ-038, CCG-REQ-039_
 
+- [ ] 10.2 Make the Checkov scan blocking (issue #90)
+  - Owns `.github/workflows/security-scans.yml`. Now that the baseline has 0 unsuppressed findings and 0 open alerts, remove `--soft-fail` (or equivalent) from the Checkov step so a new unsuppressed finding fails the job; keep SARIF upload working when the scan fails (`if: always()`). Leave the other scanners report-only.
+  - **Exit:** actionlint and zizmor clean; the Checkov job passes on the PR with the stricter setting.
+  - _Requirements: CCG-REQ-039_
+
 ## Task Dependency Graph
 
 ```json
@@ -461,7 +466,7 @@ The owner approved work on all open issues. Live-AWS items (#75, #76, #77, #91, 
     { "id": 11, "tasks": ["9.1", "9.2", "9.3", "9.6", "9.8"] },
     { "id": 12, "tasks": ["9.4", "9.5", "9.7", "9.9", "9.11"] },
     { "id": 13, "tasks": ["9.10"] },
-    { "id": 14, "tasks": ["10.1"] },
+    { "id": 14, "tasks": ["10.1", "10.2"] },
     { "id": 15, "tasks": ["7.8"] },
     { "id": 16, "tasks": ["7.9"] }
   ]
